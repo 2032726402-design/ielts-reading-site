@@ -340,11 +340,11 @@
     var ul = $("#eb-toc-list");
     ul.innerHTML = "";
     var openCh = lsGet("tocOpenChapters", {});
-    var prevGroup = null;
+    var seenGroup = {};
     ALL.forEach(function (c) {
-      /* 多卷/多部作品：按 group 插入分组标题 */
-      if (c.group && c.group !== prevGroup) {
-        prevGroup = c.group;
+      /* 多部/多卷作品：同名 group 只插入一次分组标题 */
+      if (c.group && !seenGroup[c.group]) {
+        seenGroup[c.group] = true;
         var g = document.createElement("li");
         g.className = "eb-toc-group";
         g.textContent = c.group;
