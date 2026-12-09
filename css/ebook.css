@@ -73,21 +73,22 @@ body.ebook-active .ebook-module{display:block}
   background:var(--card);border:1px solid var(--line);border-radius:12px;
   box-shadow:var(--shadow);
   padding:40px 56px 64px;
+  font-size:17px; /* 兜底基础字号：未读取到字号偏好时生效，正文子元素统一以此为 em 基准 */
 }
 .eb-content .eb-chapter-title{
-  font-size:24px;font-weight:700;line-height:1.5;text-align:center;
+  font-size:1.42em;font-weight:700;line-height:1.5;text-align:center; /* 24/17 */
   margin-bottom:28px;padding-bottom:18px;border-bottom:1px solid var(--line);
 }
 .eb-content .eb-sub-title{
-  font-size:17px;font-weight:600;margin:2em 0 .8em;color:var(--ink);
+  font-size:1em;font-weight:600;margin:2em 0 .8em;color:var(--ink); /* 17/17 */
 }
 .eb-content .eb-para{
   font-family:var(--serif-cn);
-  font-size:17px;line-height:2.05;color:#333;text-align:justify;
+  font-size:1em;line-height:2.05;color:#333;text-align:justify; /* 17/17 */
   margin-bottom:1.2em;text-indent:0;
 }
 .eb-content .eb-note{
-  font-size:13px;color:var(--muted);line-height:1.9;
+  font-size:.77em;color:var(--muted);line-height:1.9; /* 13/17 */
   border-left:3px solid var(--line);padding:8px 12px;margin:1.2em 0;
   background:#f7f6f2;
 }
@@ -95,7 +96,7 @@ body.ebook-active .ebook-module{display:block}
 .eb-content .eb-image{max-width:100%;height:auto;margin:1.5em auto;display:block;border-radius:6px}
 .eb-content .eb-para,.eb-content .eb-note{position:relative}
 .eb-bm-flag{
-  display:inline-block;margin-left:6px;font-size:12px;cursor:default;user-select:none;
+  display:inline-block;margin-left:6px;font-size:.7em;cursor:default;user-select:none; /* 12/17 */
   opacity:.8;vertical-align:1px;
 }
 .eb-content .eb-has-bookmark{border-left:3px solid var(--note-color);padding-left:8px}
@@ -260,9 +261,9 @@ body.eb-theme-dark .eb-hl-pink{background:#5c2a3a;color:#f8bbd0}
 
 /* ===== 原书注释：正文标注数字 + 点击浮层 ===== */
 .eb-content .eb-note-ref{
-  display:inline-block;min-width:15px;height:15px;line-height:15px;
-  margin:0 1px 0 2px;padding:0 3px;border:none;border-radius:8px;
-  font-family:inherit;font-size:10.5px;font-weight:600;color:#fff;
+  display:inline-block;min-width:1.4em;line-height:1.45;
+  margin:0 1px 0 2px;padding:0 .28em;border:none;border-radius:8px;
+  font-family:inherit;font-size:.62em;font-weight:600;color:#fff; /* 10.5/17，尺寸随字号等比缩放 */
   background:var(--accent);opacity:.7;vertical-align:super;
   cursor:pointer;user-select:none;transition:.15s;
 }
