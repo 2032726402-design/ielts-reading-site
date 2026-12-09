@@ -251,3 +251,9 @@ body.eb-theme-dark .eb-hl-pink{background:#5c2a3a;color:#f8bbd0}
   .eb-book-info{padding:10px 12px}
   .eb-book-title{font-size:14px}
 }
+
+/* 多部/多卷作品的目录分组标题 */
+.eb-toc-group{
+  padding:10px 6px 4px;font-size:12px;font-weight:700;color:var(--accent);
+  letter-spacing:.4px;border-top:1px dashed var(--line);margin-top:8px;cursor:default;
+}

@@ -6,16 +6,28 @@
 (function () {
   "use strict";
 
-  var BOOK = window.EBOOK_DATA;
-  if (!BOOK) return;
+  /* 书架：收集所有已加载的电子书数据（每本一个全局变量） */
+  var BOOKS = [];
+  if (window.EBOOK_DATA) BOOKS.push(window.EBOOK_DATA);
+  if (window.EBOOK_TOLKIEN) BOOKS.push(window.EBOOK_TOLKIEN);
+  if (!BOOKS.length) return;
+
+  var BOOK = null;
   /* 完整阅读序列：前置内容（扉页/版权/献词/引言等）+ 正文章节 */
-  var ALL = (BOOK.front || []).concat(BOOK.chapters || []);
+  var ALL = [];
+  var IMG_BASE = "data/ebook/images/";
+  var LS_PREFIX = "eb_";
+
+  /* 切换当前阅读的书：正文序列、图片基路径、本地存储前缀都随之切换 */
+  function setActiveBook(book) {
+    BOOK = book;
+    ALL = (book.front || []).concat(book.chapters || []);
+    IMG_BASE = book.base || "data/ebook/images/";
+    LS_PREFIX = "eb_" + book.id + "_";
+  }
 
   var $ = function (s) { return document.querySelector(s); };
   var $$ = function (s) { return Array.prototype.slice.call(document.querySelectorAll(s)); };
-
-  var IMG_BASE = "data/ebook/images/";
-  var LS_PREFIX = "eb_" + BOOK.id + "_";
 
   /* ---------- 状态 ---------- */
   var state = {
@@ -104,51 +116,85 @@
   function setBookmarks(list) { lsSet("bookmarks", list); }
   function getProgress() { return lsGet("progress", null); }
   function setProgress(p) { lsSet("progress", p); }
+  /* 字号/主题为全局偏好，不随书目切换 */
   function getPrefs() {
-    var p = lsGet("prefs", null);
-    if (p) return p;
+    try {
+      var v = localStorage.getItem("eb_prefs");
+      if (v) return JSON.parse(v);
+    } catch (e) {}
     return { fontSize: 17, theme: "light" };
   }
-  function setPrefs(p) { lsSet("prefs", p); }
+  function setPrefs(p) {
+    try { localStorage.setItem("eb_prefs", JSON.stringify(p)); } catch (e) {}
+  }
 
   /* ---------- 渲染：书架 ---------- */
+  /* 指定书的阅读进度（不依赖当前激活书） */
+  function bookProgress(book) {
+    var prog = null;
+    try {
+      var v = localStorage.getItem("eb_" + book.id + "_progress");
+      prog = v ? JSON.parse(v) : null;
+    } catch (e) { prog = null; }
+    if (!prog || !prog.chapterId) return 0;
+    var all = (book.front || []).concat(book.chapters || []);
+    var total = 0, done = 0, hit = false;
+    all.forEach(function (c) {
+      var len = 0;
+      c.blocks.forEach(function (b) { if (b.type === "para" || b.type === "note") len += b.text.length + 1; });
+      total += len;
+      if (hit) return;
+      if (c.id === prog.chapterId) { done += (prog.ratio || 0) * len; hit = true; }
+      else done += len;
+    });
+    return total ? Math.min(100, Math.round((done / total) * 100)) : 0;
+  }
+
   function renderShelf() {
     var grid = $("#eb-shelf-grid");
     grid.innerHTML = "";
-    var prog = getProgress();
-    var percent = 0;
-    if (prog && prog.chapterId) {
-      var done = 0;
-      var idx = chapterIndex(prog.chapterId);
-      for (var i = 0; i < idx; i++) done += chapterTextLen(ALL[i].id);
-      done += (prog.ratio || 0) * chapterTextLen(prog.chapterId);
-      var total = totalTextLen();
-      percent = total ? Math.min(100, Math.round((done / total) * 100)) : 0;
-    }
-    var card = document.createElement("div");
-    card.className = "eb-book-card";
-    card.innerHTML =
-      '<div class="eb-book-cover-wrap"><img src="' + IMG_BASE + 'cover.jpeg" alt="' + escHtml(BOOK.title) + '" loading="lazy"></div>' +
-      '<div class="eb-book-info">' +
-      '<div class="eb-book-title">' + escHtml(BOOK.title) + '</div>' +
-      '<div class="eb-book-author">' + escHtml(BOOK.author) + '</div>' +
-      '<div class="eb-book-meta">' + escHtml(BOOK.translator ? "译者：" + BOOK.translator : "") + ' · ' + escHtml(BOOK.publisher || "") + '</div>' +
-      '<div class="eb-book-progress">' +
-      (percent > 0 ? ('已读 ' + percent + '%<span class="eb-pbar"><i style="width:' + percent + '%"></i></span>') : '尚未开始阅读<span class="eb-pbar"><i style="width:0%"></i></span>') +
-      '</div>' +
-      '<div class="eb-book-meta">' + escHtml((BOOK.description || "").length > 60 ? (BOOK.description || "").slice(0, 60) + "…" : (BOOK.description || "")) + '</div>' +
-      '</div>';
-    card.addEventListener("click", function () {
-      openBook();
+    BOOKS.forEach(function (book) {
+      var all = (book.front || []).concat(book.chapters || []);
+      var percent = bookProgress(book);
+      var chars = 0;
+      all.forEach(function (c) {
+        c.blocks.forEach(function (b) { if (b.type === "para" || b.type === "note") chars += b.text.length; });
+      });
+      var coverSrc = (book.base || "data/ebook/images/") + (book.cover || "cover.jpeg");
+      var metaLine = (book.translator ? "译者：" + book.translator : "") +
+        (book.publisher ? (book.translator ? " · " : "") + book.publisher : "");
+      var desc = book.description || "";
+      var card = document.createElement("div");
+      card.className = "eb-book-card";
+      card.innerHTML =
+        '<div class="eb-book-cover-wrap"><img src="' + coverSrc + '" alt="' + escHtml(book.title) + '" loading="lazy"></div>' +
+        '<div class="eb-book-info">' +
+        '<div class="eb-book-title">' + escHtml(book.title) + '</div>' +
+        '<div class="eb-book-author">' + escHtml(book.author) + '</div>' +
+        '<div class="eb-book-meta">' + escHtml(metaLine) + '</div>' +
+        '<div class="eb-book-progress">' +
+        (percent > 0 ? ('已读 ' + percent + '%<span class="eb-pbar"><i style="width:' + percent + '%"></i></span>') : '尚未开始阅读<span class="eb-pbar"><i style="width:0%"></i></span>') +
+        '</div>' +
+        '<div class="eb-book-meta">' + all.length + ' 节 · 约 ' + Math.max(1, Math.round(chars / 10000)) + ' 万字</div>' +
+        '<div class="eb-book-meta">' + escHtml(desc.length > 60 ? desc.slice(0, 60) + "…" : desc) + '</div>' +
+        '</div>';
+      card.addEventListener("click", function () { openBook(book.id); });
+      grid.appendChild(card);
     });
-    grid.appendChild(card);
   }
 
   /* ---------- 打开 / 返回 ---------- */
-  function openBook() {
+  function openBook(bookId) {
+    if (bookId) {
+      for (var i = 0; i < BOOKS.length; i++) {
+        if (BOOKS[i].id === bookId) { setActiveBook(BOOKS[i]); break; }
+      }
+    }
+    state.chapterId = null;
     var prog = getProgress();
-    var target = (prog && prog.chapterId) ? prog.chapterId : ALL[0].id;
+    var target = (prog && prog.chapterId && findChapter(prog.chapterId)) ? prog.chapterId : ALL[0].id;
     var ratio = (prog && prog.chapterId) ? (prog.ratio || 0) : 0;
+    renderToc();
     $("#eb-shelf").classList.add("hidden");
     $("#eb-reader").classList.remove("hidden");
     loadChapter(target, ratio);
@@ -294,7 +340,16 @@
     var ul = $("#eb-toc-list");
     ul.innerHTML = "";
     var openCh = lsGet("tocOpenChapters", {});
+    var prevGroup = null;
     ALL.forEach(function (c) {
+      /* 多卷/多部作品：按 group 插入分组标题 */
+      if (c.group && c.group !== prevGroup) {
+        prevGroup = c.group;
+        var g = document.createElement("li");
+        g.className = "eb-toc-group";
+        g.textContent = c.group;
+        ul.appendChild(g);
+      }
       var li = document.createElement("li");
       var ch = document.createElement("div");
       ch.className = "eb-toc-chapter" + (openCh[c.id] ? " open" : "");
@@ -909,6 +964,7 @@
 
   /* ---------- 初始化 ---------- */
   function init() {
+    setActiveBook(BOOKS[0]);
     applyPrefs();
     bindEvents();
     renderShelf();
