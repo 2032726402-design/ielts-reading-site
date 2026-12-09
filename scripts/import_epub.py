@@ -73,11 +73,130 @@ def clean_text(s):
     return s.strip()
 
 
-def node_text(el):
-    """把段落节点转纯文本：<br> 变空格，span 内联括注保留原样。"""
+BRACE_RE = re.compile(r"^\{\s*(.+?)\s*\}$", re.S)
+NUMREF_RE = re.compile(r"^[\[［]\s*(\d+)\s*[\]］]$")
+DEF_RE = re.compile(r"^[\[［]\s*(\d+)\s*[\]］]\s*")
+NOTE_MARK = "\x01"
+NUM_MARK = "\x02"
+
+
+def inline_text(el, notes, numrefs):
+    """把段落节点转纯文本，并把原书注释抽出来。
+
+    原书有两类注释：
+    1. <span>{注释正文}</span>：行内括注（多为译者/编者说明），直接抽出来存章节级 notes，
+       原位写入 NOTE_MARK 占位，前端渲染成可点击的上标数字。
+    2. <span class="math-super">[n]</span>：编号引用，注释正文成组排在其后的页面里，
+       这里先记下编号并写入 NUM_MARK 占位，等全书扫描完再按分组回填。
+    """
     for br in el.find_all("br"):
         br.replace_with(" ")
+    for sp in reversed(el.find_all("span")):
+        if sp.parent is None:
+            continue
+        t = sp.get_text()
+        m = BRACE_RE.match(t.strip())
+        if m:
+            notes.append(clean_text(m.group(1)))
+            sp.replace_with("%s%d%s" % (NOTE_MARK, len(notes) - 1, NOTE_MARK))
+            continue
+        if "math-super" in (sp.get("class") or []):
+            mm = NUMREF_RE.match(t.strip())
+            if mm:
+                numrefs.append(int(mm.group(1)))
+                sp.replace_with("%s%d%s" % (NUM_MARK, len(numrefs) - 1, NUM_MARK))
     return clean_text(el.get_text())
+
+
+def extract_defs(blocks):
+    """从注释页提取 {编号: 注释正文}，段首形如 [1] xxx。"""
+    defs = {}
+    for b in blocks:
+        if b["type"] != "para":
+            continue
+        text = b["text"]
+        m = DEF_RE.match(text)
+        if m and len(text) - m.end() >= 4:
+            defs[int(m.group(1))] = text[m.end():]
+    return defs
+
+
+def finalize_blocks(blocks, notes, numrefs, defs):
+    """把注释标记换成章节级 notes 下标，生成 block.ns（注释插入点）。
+
+    处理三类来源：
+    1. NOTE_MARK 占位：<span>{...}</span> 行内括注，正文已抽出。
+    2. NUM_MARK 占位：<span class="math-super">[n]</span> 编号引用。
+    3. 纯文本 [n]：部分正文把引用编号直接写成文本，按同页组的注释表回填，
+       段首的 [n] 是注释表条目本身，保持原样。
+    """
+    out_notes = []
+    mark_pat = re.compile("\x01(\\d+)\x01|\x02(\\d+)\x02")
+    bracket_pat = re.compile(r"[\[［]\s*(\d{1,3})\s*[\]］]")
+    final = []
+    for b in blocks:
+        if "text" not in b:
+            final.append(b)
+            continue
+        text = b["text"]
+        tokens = []
+        for m in mark_pat.finditer(text):
+            tokens.append((m.start(), m.end(), "m", m))
+        for m in bracket_pat.finditer(text):
+            tokens.append((m.start(), m.end(), "b", m))
+        tokens.sort(key=lambda t: (t[0], t[1]))
+        buf = []
+        ns = []
+        pos = 0
+        last = 0
+        for start, stop, kind, m in tokens:
+            if start < last:
+                continue
+            if kind == "m":
+                nt = None
+                if m.group(1) is not None:
+                    nt = notes[int(m.group(1))]
+                else:
+                    num = numrefs[int(m.group(2))]
+                    nt = (defs or {}).get(num)
+                    if nt is None:
+                        chunk = text[last:start]
+                        buf.append(chunk)
+                        pos += len(chunk)
+                        plain = "[%d]" % num
+                        buf.append(plain)
+                        pos += len(plain)
+                        last = stop
+                        continue
+                chunk = text[last:start]
+                buf.append(chunk)
+                pos += len(chunk)
+                ns.append([pos, len(out_notes)])
+                out_notes.append(nt)
+                last = stop
+                continue
+            # 纯文本 [n]：段首那一条是注释表条目，保留原样
+            chunk = text[last:start]
+            if pos + len(chunk) == 0:
+                continue
+            nt = (defs or {}).get(int(m.group(1)))
+            if nt is None:
+                continue
+            buf.append(chunk)
+            pos += len(chunk)
+            ns.append([pos, len(out_notes)])
+            out_notes.append(nt)
+            last = stop
+        buf.append(text[last:])
+        nb = {"type": b["type"], "text": "".join(buf)}
+        if "level" in b:
+            nb["level"] = b["level"]
+        if "src" in b:
+            nb["src"] = b["src"]
+        if ns:
+            nb["ns"] = ns
+        final.append(nb)
+    return final, out_notes
 
 
 def parse_ncx(z):
@@ -148,6 +267,8 @@ def html_to_blocks(html):
     soup = BeautifulSoup(html, "html.parser")
     body = soup.find("body") or soup
     blocks = []
+    notes = []
+    numrefs = []
     for el in body.find_all(["h1", "h2", "h3", "h4", "h5", "p", "div", "img"], recursive=True):
         name = el.name
         if name == "img":
@@ -158,7 +279,7 @@ def html_to_blocks(html):
                 blocks.append({"type": "image", "src": src.split("/")[-1]})
             continue
         if name in ("h1", "h2", "h3", "h4", "h5"):
-            t = node_text(el)
+            t = inline_text(el, notes, numrefs)
             if t:
                 lvl = int(name[1])
                 blocks.append({"type": "heading", "level": 3 if lvl >= 3 else 2, "text": t})
@@ -167,7 +288,7 @@ def html_to_blocks(html):
             # 只处理没有子块级元素、纯文本或纯图片的 div
             if el.find(["p", "div", "h1", "h2", "h3", "h4", "h5", "img"]):
                 continue
-            t = node_text(el)
+            t = inline_text(el, notes, numrefs)
             if t:
                 blocks.append({"type": "para", "text": t})
             continue
@@ -175,13 +296,13 @@ def html_to_blocks(html):
         if el.find(["p", "div"]):
             continue
         imgs = el.find_all("img")
-        if imgs and not node_text(el):
+        if imgs and not el.get_text().strip():
             for im in imgs:
                 src = im.get("src") or ""
                 if src:
                     blocks.append({"type": "image", "src": src.split("/")[-1]})
             continue
-        t = node_text(el)
+        t = inline_text(el, notes, numrefs)
         if not t:
             continue
         if len(t) <= 3 and re.fullmatch(r"[·＊*—\-—\s]+", t):
@@ -195,7 +316,7 @@ def html_to_blocks(html):
                 and dedup[-1].get("src") == b["src"]):
             continue
         dedup.append(b)
-    return dedup
+    return dedup, notes, numrefs
 
 
 def export_images(z, names, out_dir):
@@ -266,16 +387,49 @@ def main():
         if ":" in pair:
             k, v = pair.split(":", 1)
             title_map[k.strip()] = v.strip()
-    chapters = []
-    used_ids = set()
-    order = 0
-    last_group = ""
-    last_book = ""
+    # 全书先按 spine 顺序解析一遍：编号注释的正文成组排在引用页之后，需要先收齐再回填
+    rec = {}
     for f in spine:
         if f not in z.namelist():
             continue
-        blocks = html_to_blocks(z.read(f).decode("utf-8"))
-        if not blocks:
+        blocks, notes, numrefs = html_to_blocks(z.read(f).decode("utf-8"))
+        rec[f] = {
+            "blocks": blocks,
+            "notes": notes,
+            "numrefs": numrefs,
+            "defs": extract_defs(blocks),
+        }
+
+    # 注释分组：遇到一页带注释表（段首 [n]）时，把它与此前累积的引用页归为同一组
+    domain_defs = {}
+    pending = []
+    for f in spine:
+        r = rec.get(f)
+        if not r:
+            continue
+        if r["defs"]:
+            for pf in pending + [f]:
+                domain_defs[pf] = r["defs"]
+            pending = []
+        else:
+            pending.append(f)
+    for f in pending:
+        domain_defs[f] = {}
+
+    chapters = []
+    used_ids = set()
+    order = 0
+    note_total = 0
+    last_group = ""
+    last_book = ""
+    for f in spine:
+        r = rec.get(f)
+        if not r or not r["blocks"]:
+            continue
+        blocks, chapter_notes = finalize_blocks(
+            r["blocks"], r["notes"], r["numrefs"], domain_defs.get(f) or {}
+        )
+        if not any(b["type"] in ("para", "image") for b in blocks):
             continue
         navs = by_file.get(f, [])
         if navs:
@@ -313,14 +467,18 @@ def main():
             order += 1
             cid = "c%03d" % order
         used_ids.add(cid)
-        chapters.append({
+        chapter = {
             "id": cid,
             "title": title,
             "file": f.split("/")[-1],
             "group": group,
             "bookOf": book_of,
             "blocks": blocks,
-        })
+        }
+        if chapter_notes:
+            chapter["notes"] = chapter_notes
+            note_total += len(chapter_notes)
+        chapters.append(chapter)
 
     # 前置页（封面、版权、总目录等）：spine 最前 N 个短页面
     front = []
@@ -379,6 +537,7 @@ def main():
         "images_written": len(written),
         "images_mb": round(sum(written.values()) / 1e6, 2),
         "text_chars": total_chars,
+        "notes": note_total,
         "groups": len({c["group"] for c in chapters}),
     }, ensure_ascii=False, indent=2))
 

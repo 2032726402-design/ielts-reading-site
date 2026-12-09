@@ -229,8 +229,113 @@
       .replace(/"/g, "&quot;").replace(/'/g, "&#39;");
   }
 
+  /* ---------- 注释（原书行内括注 / 编号脚注） ---------- */
+  /* 一块文本里既有高亮区间，也可能有若干注释插入点（block.ns = [[字符位置, 注释下标], ...]），
+     统一展平成一串文本/mark/注释按钮，保证高亮与注释不互相覆盖。 */
+  function renderBlockText(el, block, chapter, merged) {
+    var text = block.text || "";
+    var notes = chapter.notes || [];
+    var ns = block.ns || [];
+    var tokens = [];
+    (merged || []).forEach(function (s) {
+      tokens.push({ k: "hl", s: s.s, e: s.e, v: s });
+    });
+    ns.forEach(function (pair) {
+      var nt = notes[pair[1]];
+      if (!nt) return;
+      tokens.push({ k: "nt", s: pair[0], e: pair[0], v: { text: nt, no: pair[1] + 1 } });
+    });
+    tokens.sort(function (a, b) {
+      if (a.s !== b.s) return a.s - b.s;
+      if (a.k !== b.k) return a.k === "nt" ? -1 : 1;
+      return a.e - b.e;
+    });
+    var pos = 0;
+    tokens.forEach(function (t) {
+      if (t.s < pos) return;
+      if (t.s > pos) el.appendChild(document.createTextNode(text.slice(pos, t.s)));
+      if (t.k === "hl") {
+        var mk = document.createElement("mark");
+        mk.className = "eb-hl eb-hl-" + t.v.color;
+        mk.setAttribute("data-hlid", t.v.id);
+        mk.textContent = text.slice(t.s, t.e);
+        el.appendChild(mk);
+        pos = t.e;
+      } else {
+        var btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "eb-note-ref";
+        btn.setAttribute("data-note", t.v.text);
+        btn.title = "点击查看注释";
+        btn.setAttribute("aria-label", "查看注释");
+        btn.textContent = String(t.v.no);
+        el.appendChild(btn);
+        pos = t.s;
+      }
+    });
+    if (pos < text.length) el.appendChild(document.createTextNode(text.slice(pos)));
+  }
+
+  function ensureNotePop() {
+    if (document.getElementById("eb-note-pop")) return;
+    var pop = document.createElement("div");
+    pop.id = "eb-note-pop";
+    pop.className = "eb-note-pop hidden";
+    document.body.appendChild(pop);
+  }
+
+  function hideNotePop() {
+    var pop = document.getElementById("eb-note-pop");
+    if (!pop) return;
+    pop.classList.add("hidden");
+    pop.innerHTML = "";
+  }
+
+  /* 注释浮层：在注释编号附近就位展示，超出视口时自动收边 */
+  function showNotePop(ref) {
+    var pop = document.getElementById("eb-note-pop");
+    if (!pop) { ensureNotePop(); pop = document.getElementById("eb-note-pop"); }
+    var txt = ref.getAttribute("data-note") || "";
+    pop.innerHTML = "";
+    var head = document.createElement("div");
+    head.className = "eb-note-pop-head";
+    var label = document.createElement("span");
+    label.textContent = "注释";
+    var close = document.createElement("button");
+    close.type = "button";
+    close.className = "eb-note-pop-x";
+    close.textContent = "×";
+    head.appendChild(label);
+    head.appendChild(close);
+    var body = document.createElement("div");
+    body.className = "eb-note-pop-body";
+    body.textContent = txt;
+    pop.appendChild(head);
+    pop.appendChild(body);
+    pop.classList.remove("hidden");
+    close.addEventListener("click", function (e) {
+      e.stopPropagation();
+      hideNotePop();
+    });
+    var r = ref.getBoundingClientRect();
+    var pw = pop.offsetWidth;
+    var ph = pop.offsetHeight;
+    var vw = document.documentElement.clientWidth;
+    var vh = document.documentElement.clientHeight;
+    var left = r.left + r.width / 2 - pw / 2 + window.scrollX;
+    left = Math.max(12 + window.scrollX, Math.min(left, vw - pw - 12 + window.scrollX));
+    var top = r.bottom + 8 + window.scrollY;
+    if (r.bottom + ph + 16 > vh) {
+      top = r.top - ph - 8 + window.scrollY;
+      if (top < window.scrollY + 8) top = window.scrollY + 8;
+    }
+    pop.style.left = left + "px";
+    pop.style.top = top + "px";
+  }
+
   /* 渲染章节正文：应用高亮 + 书签标记 */
   function renderChapter(chapter, ratio) {
+    hideNotePop();
     var content = $("#eb-content");
     var highlights = getHighlights().filter(function (h) { return h.chapterId === chapter.id; });
     var bookmarks = getBookmarks().filter(function (b) { return b.chapterId === chapter.id; });
@@ -248,7 +353,8 @@
       if (b.type === "heading") {
         var h = document.createElement("h3");
         h.className = "eb-sub-title";
-        h.textContent = b.text;
+        if (b.ns && b.ns.length) renderBlockText(h, b, chapter);
+        else h.textContent = b.text;
         frag.appendChild(h);
         return;
       }
@@ -291,23 +397,7 @@
           }
           merged.push(s);
         });
-        if (!merged.length) {
-          el.textContent = b.text;
-        } else {
-          var frag2 = document.createDocumentFragment();
-          var pos = 0;
-          merged.forEach(function (s) {
-            if (s.s > pos) frag2.appendChild(document.createTextNode(b.text.slice(pos, s.s)));
-            var mk = document.createElement("mark");
-            mk.className = "eb-hl eb-hl-" + s.color;
-            mk.setAttribute("data-hlid", s.id);
-            mk.textContent = b.text.slice(s.s, s.e);
-            frag2.appendChild(mk);
-            pos = s.e;
-          });
-          if (pos < b.text.length) frag2.appendChild(document.createTextNode(b.text.slice(pos)));
-          el.appendChild(frag2);
-        }
+        renderBlockText(el, b, chapter, merged);
         // 书签标记
         if (bmByBidx[bidx]) {
           var flag = document.createElement("span");
@@ -825,7 +915,7 @@
         $("#ebook-module").classList.add("hidden");
       }
     });
-    $("#eb-back-shelf").addEventListener("click", backToShelf);
+    $("#eb-back-shelf").addEventListener("click", function () { hideNotePop(); backToShelf(); });
 
     // 目录
     $("#eb-toc-toggle").addEventListener("click", function () {
@@ -859,7 +949,7 @@
       if (!$("#eb-reader") || $("#eb-reader").classList.contains("hidden")) return;
       // 菜单内部点击不隐藏、不弹新菜单
       if (e.target && e.target.closest && e.target.closest(".eb-hl-menu")) return;
-      if (e.target && e.target.closest && e.target.closest(".eb-hl,.eb-btn,.eb-toc,.eb-drawer,.eb-toc-mask")) {
+      if (e.target && e.target.closest && e.target.closest(".eb-hl,.eb-btn,.eb-toc,.eb-drawer,.eb-toc-mask,.eb-note-ref,.eb-note-pop")) {
         hideHlMenu();
         return;
       }
@@ -899,6 +989,19 @@
           });
         });
       }, 20);
+    }, true);
+
+    // 点击注释编号 -> 就地弹出注释内容
+    document.addEventListener("click", function (e) {
+      var ref = e.target && e.target.closest ? e.target.closest(".eb-note-ref") : null;
+      if (ref) {
+        e.preventDefault();
+        e.stopPropagation();
+        hideHlMenu();
+        showNotePop(ref);
+        return;
+      }
+      if (!(e.target && e.target.closest && e.target.closest(".eb-note-pop"))) hideNotePop();
     }, true);
 
     // 点击已存在高亮 -> 操作菜单
@@ -946,6 +1049,7 @@
     document.addEventListener("keydown", function (e) {
       if (e.key === "Escape") {
         hideHlMenu();
+        hideNotePop();
         if (state.tocOpen) closeToc();
         if (state.drawerOpen) closeDrawers();
       }
@@ -964,6 +1068,7 @@
 
   /* ---------- 初始化 ---------- */
   function init() {
+    ensureNotePop();
     setActiveBook(BOOKS[0]);
     applyPrefs();
     bindEvents();
