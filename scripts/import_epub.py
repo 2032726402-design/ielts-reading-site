@@ -201,16 +201,17 @@ def finalize_blocks(blocks, notes, numrefs, defs):
 
 def parse_ncx(z):
     """返回 [(title, file, anchor, path_labels, level)]"""
-    soup = BeautifulSoup(z.read("toc.ncx").decode("utf-8"), "xml")
+    ncx_name = find_member(z, ".ncx")
+    ncx_base = ncx_name.rsplit("/", 1)[0] if "/" in ncx_name else ""
+    names = set(z.namelist())
+    soup = BeautifulSoup(z.read(ncx_name).decode("utf-8"), "xml")
     out = []
 
     def walk(np, path):
         for p in np.find_all("navPoint", recursive=False):
             label = p.find("navLabel").get_text(strip=True)
             src = p.find("content")["src"]
-            f = src.split("#")[0]
-            if not f.startswith("text/"):
-                f = "text/" + f.lstrip("./")
+            f = resolve_href(ncx_base, src, names)
             out.append({
                 "title": label,
                 "file": f,
@@ -223,7 +224,10 @@ def parse_ncx(z):
 
 
 def parse_spine(z):
-    opf = z.read("content.opf").decode("utf-8")
+    opf_name = find_member(z, ".opf")
+    opf_base = opf_name.rsplit("/", 1)[0] if "/" in opf_name else ""
+    names = set(z.namelist())
+    opf = z.read(opf_name).decode("utf-8")
     manifest = {}
     for m in re.finditer(r"<item\b[^>]*>", opf):
         tag = m.group(0)
@@ -236,12 +240,12 @@ def parse_spine(z):
     for s in spine:
         href = manifest.get(s)
         if href and href.lower().endswith((".html", ".xhtml")):
-            files.append(href if href.startswith("text/") else "text/" + href.lstrip("./"))
+            files.append(resolve_href(opf_base, href, names))
     return files
 
 
 def parse_meta(z):
-    opf = z.read("content.opf").decode("utf-8")
+    opf = z.read(find_member(z, ".opf")).decode("utf-8")
     meta = {}
 
     def grab(tag):
@@ -350,6 +354,56 @@ def export_images(z, names, out_dir):
     return written
 
 
+def resolve_href(base, href, names):
+    """Resolve an OPF/NCX href to a real member name inside the archive."""
+    href = href.split("#")[0]
+    cands = []
+    if base:
+        cands.append(base + "/" + href)
+    cands.append(href)
+    cands.append("text/" + href.lstrip("./"))
+    cands.append("OEBPS/" + href.lstrip("./"))
+    for c in cands:
+        c = re.sub(r"/{2,}", "/", c)
+        if c in names:
+            return c
+    tail = href.split("/")[-1]
+    for n in names:
+        if n.split("/")[-1] == tail:
+            return n
+    return cands[0]
+
+
+def find_member(z, suffix):
+    """Locate a package file by suffix, tolerating OEBPS/ style nesting."""
+    for n in z.namelist():
+        if n.lower().endswith(suffix):
+            return n
+    raise KeyError(suffix)
+
+
+def read_cover_image(z):
+    """Return raw bytes of the cover image declared in content.opf."""
+    for opf in [n for n in z.namelist() if n.lower().endswith(".opf")]:
+        base = opf.rsplit("/", 1)[0] if "/" in opf else ""
+        try:
+            html = z.read(opf).decode("utf-8", "ignore")
+        except Exception:
+            continue
+        for tag in re.findall(r"<item\b[^>]*>", html):
+            attrs = dict(re.findall(r'([\w:-]+)\s*=\s*"([^"]*)"', tag))
+            props = attrs.get("properties", "") or ""
+            if attrs.get("id") == "cover-image" or "cover-image" in props:
+                href = attrs.get("href", "")
+                if not href:
+                    continue
+                cand = (base + "/" + href) if base else href
+                cand = re.sub(r"/{2,}", "/", cand)
+                if cand in z.namelist():
+                    return z.read(cand)
+    return None
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--epub", required=True)
@@ -379,7 +433,8 @@ def main():
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     asset_root = os.path.join(root, args.asset_dir)
     img_dir = os.path.join(asset_root, "images")
-    img_names = [n for n in z.namelist() if n.lower().endswith((".jpeg", ".jpg", ".png")) and n.startswith("images/")]
+    # images may sit next to the HTML files (Sigil layout) or inside images/; export by basename.
+    img_names = [n for n in z.namelist() if n.lower().endswith((".jpeg", ".jpg", ".png"))]
     written = export_images(z, img_names, img_dir)
 
     title_map = {}
@@ -488,8 +543,9 @@ def main():
 
     # 封面
     cover_src = "cover.jpg"
-    if "cover.jpeg" in z.namelist():
-        raw = z.read("cover.jpeg")
+    cover_raw = z.read("cover.jpeg") if "cover.jpeg" in z.namelist() else read_cover_image(z)
+    if cover_raw is not None:
+        raw = cover_raw
         if Image is not None:
             im = Image.open(io.BytesIO(raw)).convert("RGB")
             if im.width > 800:

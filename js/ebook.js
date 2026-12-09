@@ -10,6 +10,7 @@
   var BOOKS = [];
   if (window.EBOOK_DATA) BOOKS.push(window.EBOOK_DATA);
   if (window.EBOOK_TOLKIEN) BOOKS.push(window.EBOOK_TOLKIEN);
+  if (window.EBOOK_TANGQI) BOOKS.push(window.EBOOK_TANGQI);
   if (!BOOKS.length) return;
 
   var BOOK = null;
