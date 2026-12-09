@@ -1,7 +1,8 @@
 /* ===== 电子书阅读模块（独立于原雅思/中文栏目） ===== */
 /* 进入电子书模式时隐藏原三栏布局 */
 body.ebook-active .layout{display:none}
-body.ebook-active .site-header{border-bottom-color:var(--line)}
+/* 电子书模式下隐藏主站顶栏：避免两层 sticky 叠加，由 .eb-reader-bar 独占吸顶 */
+body.ebook-active .site-header{display:none}
 body.ebook-active .ebook-module{display:block}
 
 .ebook-module{
@@ -48,7 +49,7 @@ body.ebook-active .ebook-module{display:block}
   display:flex;flex-direction:column;min-height:calc(100vh - 130px);
 }
 .eb-reader-bar{
-  position:sticky;top:60px;z-index:80;
+  position:sticky;top:0;z-index:80; /* 独占吸顶：主站 header 在电子书模式下已隐藏 */
   display:flex;align-items:center;justify-content:space-between;gap:10px;
   background:rgba(250,250,248,.94);backdrop-filter:blur(8px);
   border:1px solid var(--line);border-radius:10px;
@@ -106,9 +107,9 @@ body.ebook-active .ebook-module{display:block}
 
 /* ===== 目录 ===== */
 .eb-toc{
-  width:250px;flex-shrink:0;position:sticky;top:130px;
+  width:250px;flex-shrink:0;position:sticky;top:70px;
   background:var(--card);border:1px solid var(--line);border-radius:10px;
-  box-shadow:var(--shadow);max-height:calc(100vh - 160px);overflow-y:auto;
+  box-shadow:var(--shadow);max-height:calc(100vh - 100px);overflow-y:auto;
   padding:12px;z-index:60;
 }
 .eb-toc.hidden{display:none}
@@ -168,9 +169,9 @@ body.ebook-active .ebook-module{display:block}
 
 /* ===== 抽屉（高亮/书签管理） ===== */
 .eb-drawer{
-  width:300px;flex-shrink:0;position:sticky;top:130px;
+  width:300px;flex-shrink:0;position:sticky;top:70px;
   background:var(--card);border:1px solid var(--line);border-radius:10px;
-  box-shadow:var(--shadow);max-height:calc(100vh - 160px);overflow-y:auto;
+  box-shadow:var(--shadow);max-height:calc(100vh - 100px);overflow-y:auto;
   padding:12px;z-index:60;
 }
 .eb-drawer.hidden{display:none}
@@ -230,7 +231,7 @@ body.eb-theme-dark .eb-hl-pink{background:#5c2a3a;color:#f8bbd0}
 }
 @media(max-width:760px){
   .ebook-module{padding:16px}
-  .eb-reader-bar{top:52px;padding:6px 10px}
+  .eb-reader-bar{top:0;padding:6px 10px}
   .eb-bar-title{max-width:100%;order:3;width:100%;text-align:center}
   .eb-reader-body{flex-direction:column}
   .eb-content{padding:24px 20px 48px;font-size:16px}
