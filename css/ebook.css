@@ -4,6 +4,8 @@ body.ebook-active .layout{display:none}
 /* 电子书模式下隐藏主站顶栏：避免两层 sticky 叠加，由 .eb-reader-bar 独占吸顶 */
 body.ebook-active .site-header{display:none}
 body.ebook-active .ebook-module{display:block}
+/* 电子书模式固定滚动条占位：避免滚动条出现/消失导致正文宽度变化、分页页数抖动 */
+body.ebook-active{scrollbar-gutter:stable}
 
 .ebook-module{
   max-width:1280px;margin:0 auto;padding:28px 24px 48px;

@@ -209,6 +209,11 @@
     }
     // 桌面端默认打开侧边栏目录，移动端保持抽屉式
     if (window.innerWidth > 760) openToc(); else closeToc();
+    // 首次进入时布局（滚动条出现、字体载入、侧栏展开）会改变可用高度，稳定后再校准一次分页
+    scheduleRelayout();
+    if (document.fonts && document.fonts.ready && document.fonts.ready.then) {
+      document.fonts.ready.then(function () { scheduleRelayout(); }).catch(function () {});
+    }
   }
   function backToShelf() {
     saveProgress();
@@ -691,6 +696,7 @@
     items = resolveOversized(items, chapter, cap);
 
     var pages = [];
+    var startedAt = Date.now();
     for (var attempt = 0; attempt < 3; attempt++) {
       clearPaging(content);
       var hs = measureFlow(items);
@@ -699,6 +705,8 @@
         pageItems.forEach(function (el) { el.dataset.ebPage = String(pi + 1); });
       });
       if (!pageOverflows(content, pages)) break;
+      // 重排过久（超长章节 / 极端视口）时止损，避免主线程长时间占用
+      if (Date.now() - startedAt > 1200) break;
       cap -= 48;
       if (cap < 150) cap = 150;
     }
@@ -885,12 +893,21 @@
 
   /* 分页 / 滚动两种阅读模式互切，位置尽量保持 */
   function togglePageMode() {
+    var wasPaged = pageModePaged();
     var ratio = getChapterRatio();
+    if (wasPaged) {
+      state.pageRatioMemo = ratio;   // 记住分页模式下的本章位置比例
+    } else {
+      // 滚动模式切回分页：若用户未真正滚动过，沿用它离开分页时的比例，避免跳回第 1 页
+      var moved = Math.abs(window.scrollY - (state.scrollAnchorY || 0)) > 8;
+      if (!moved && typeof state.pageRatioMemo === "number") ratio = state.pageRatioMemo;
+    }
     var p = getPrefs() || {};
-    p.pageMode = pageModePaged() ? "scroll" : "paged";
+    p.pageMode = wasPaged ? "scroll" : "paged";
     setPrefs(p);
     if (state.chapterId) {
       renderChapter(findChapter(state.chapterId), ratio);
+      state.scrollAnchorY = window.scrollY;
       updateProgressBar();
       /* 翻页条显隐会改变可用高度，等布局稳定后再校准一次分页 */
       scheduleRelayout();
