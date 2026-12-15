@@ -40,7 +40,9 @@
     tocOpen: false,
     drawerOpen: null,    // "hl" | "bm" | null
     hlMenu: null,        // 当前操作的高亮记录 id
-    suppressSelect: false
+    suppressSelect: false,
+    page: 1,             // 分页模式下的当前页码（1 起）
+    pageCount: 1         // 分页模式下的总页数
   };
 
   function lsGet(key, def) {
@@ -199,6 +201,12 @@
     $("#eb-shelf").classList.add("hidden");
     $("#eb-reader").classList.remove("hidden");
     loadChapter(target, ratio);
+    // 恢复上次阅读到的那一页（分页模式下按页号精确定位）
+    if (pageModePaged() && prog && prog.chapterId === target && prog.page && prog.page > 1) {
+      setPage(prog.page, { silent: true });
+      scrollCardTop();
+      updateProgressBar();
+    }
     // 桌面端默认打开侧边栏目录，移动端保持抽屉式
     if (window.innerWidth > 760) openToc(); else closeToc();
   }
@@ -221,7 +229,7 @@
     renderTocActive(chId);
     updateProgressBar();
     $("#eb-chapter-title").textContent = chapterTitle(chapter);
-    $("#eb-foot-info").textContent = "划选文字即可添加高亮；点击高亮可改色或删除。";
+    showFoot("划选文字即可添加高亮；点击高亮可改色或删除。");
   }
 
   function escHtml(s) {
@@ -233,18 +241,26 @@
   /* ---------- 注释（原书行内括注 / 编号脚注） ---------- */
   /* 一块文本里既有高亮区间，也可能有若干注释插入点（block.ns = [[字符位置, 注释下标], ...]），
      统一展平成一串文本/mark/注释按钮，保证高亮与注释不互相覆盖。 */
-  function renderBlockText(el, block, chapter, merged) {
-    var text = block.text || "";
+  /* 支持"文本片段"渲染：分页把一段超长正文拆成多块时，只需传入片段起点与长度 */
+  function renderBlockText(el, block, chapter, merged, off, len) {
+    var full = block.text || "";
+    var segStart = off || 0;
+    var segEnd = (len == null) ? full.length : Math.min(full.length, segStart + len);
+    if (segEnd < segStart) segEnd = segStart;
+    var text = full.slice(segStart, segEnd);
     var notes = chapter.notes || [];
     var ns = block.ns || [];
     var tokens = [];
     (merged || []).forEach(function (s) {
-      tokens.push({ k: "hl", s: s.s, e: s.e, v: s });
+      var a = Math.max(s.s, segStart);
+      var b = Math.min(s.e, segEnd);
+      if (a < b) tokens.push({ k: "hl", s: a - segStart, e: b - segStart, v: s });
     });
     ns.forEach(function (pair) {
+      if (pair[0] < segStart || pair[0] >= segEnd) return;
       var nt = notes[pair[1]];
       if (!nt) return;
-      tokens.push({ k: "nt", s: pair[0], e: pair[0], v: { text: nt, no: pair[1] + 1 } });
+      tokens.push({ k: "nt", s: pair[0] - segStart, e: pair[0] - segStart, v: { text: nt, no: pair[1] + 1 } });
     });
     tokens.sort(function (a, b) {
       if (a.s !== b.s) return a.s - b.s;
@@ -335,6 +351,47 @@
   }
 
   /* 渲染章节正文：应用高亮 + 书签标记 */
+  /* 把某块（bidx）命中的高亮区间展平、排序并去重叠，供 renderBlockText 渲染 */
+  function blockSegsFor(highlights, bidx) {
+    var blockSegs = [];
+    (highlights || []).forEach(function (h) {
+      (h.segs || []).forEach(function (seg) {
+        if (seg.bidx === bidx && seg.start < seg.end) {
+          blockSegs.push({ id: h.id, color: h.color, s: seg.start, e: seg.end });
+        }
+      });
+    });
+    blockSegs.sort(function (a, b2) { return a.s - b2.s || a.e - b2.e; });
+    // 合并重叠（重叠部分取前一条完整覆盖，后一条跳过）
+    var merged = [];
+    blockSegs.forEach(function (s) {
+      var last = merged[merged.length - 1];
+      if (last && s.s < last.e) return;
+      merged.push(s);
+    });
+    return merged;
+  }
+
+  /* 创建一段正文元素；off/len 用于渲染同一段的某个片段（分页拆段） */
+  function makeTextEl(b, bidx, chapter, highlights, bm, off, len, extraCls) {
+    var el = document.createElement(b.type === "note" ? "div" : "p");
+    el.className = (b.type === "note" ? "eb-note" : "eb-para") + (extraCls ? " " + extraCls : "");
+    el.setAttribute("data-bidx", String(bidx));
+    el.setAttribute("data-text", b.text);
+    if (off) el.setAttribute("data-seg-start", String(off));
+    if (len != null) el.setAttribute("data-seg-len", String(len));
+    if (bm) el.classList.add("eb-has-bookmark");
+    renderBlockText(el, b, chapter, blockSegsFor(highlights, bidx), off || 0, len);
+    if (bm) {
+      var flag = document.createElement("span");
+      flag.className = "eb-bm-flag";
+      flag.title = "此处有书签：" + (bm.label || chapterTitle(chapter));
+      flag.textContent = "🔖";
+      el.appendChild(flag);
+    }
+    return el;
+  }
+
   function renderChapter(chapter, ratio) {
     hideNotePop();
     var content = $("#eb-content");
@@ -373,41 +430,7 @@
         return;
       }
       if (b.type === "para" || b.type === "note") {
-        var el = document.createElement(b.type === "note" ? "div" : "p");
-        el.className = b.type === "note" ? "eb-note" : "eb-para";
-        el.setAttribute("data-bidx", String(bidx));
-        el.setAttribute("data-text", b.text);
-        if (bmByBidx[bidx]) el.classList.add("eb-has-bookmark");
-        // 应用高亮：将记录中的 segs 展开到当前块
-        var blockSegs = [];
-        highlights.forEach(function (h) {
-          (h.segs || []).forEach(function (seg) {
-            if (seg.bidx === bidx && seg.start < seg.end) {
-              blockSegs.push({ id: h.id, color: h.color, s: seg.start, e: seg.end });
-            }
-          });
-        });
-        blockSegs.sort(function (a, b2) { return a.s - b2.s || a.e - b2.e; });
-        // 合并重叠（后建优先：重叠部分取后一条完整覆盖）
-        var merged = [];
-        blockSegs.forEach(function (s) {
-          var last = merged[merged.length - 1];
-          if (last && s.s < last.e) {
-            // 重叠：跳过新段，避免互相覆盖
-            return;
-          }
-          merged.push(s);
-        });
-        renderBlockText(el, b, chapter, merged);
-        // 书签标记
-        if (bmByBidx[bidx]) {
-          var flag = document.createElement("span");
-          flag.className = "eb-bm-flag";
-          flag.title = "此处有书签：" + (bmByBidx[bidx].label || chapterTitle(chapter));
-          flag.textContent = "🔖";
-          el.appendChild(flag);
-        }
-        frag.appendChild(el);
+        frag.appendChild(makeTextEl(b, bidx, chapter, highlights, bmByBidx[bidx], 0, null, ""));
         bidx++;
         return;
       }
@@ -415,15 +438,492 @@
 
     content.innerHTML = "";
     content.appendChild(frag);
+    applyPagination(chapter, ratio || 0);
+  }
+
+  /* ---------- 正文自动分页 + 底部翻页导航 ---------- */
+  var HIDE_CLS = "eb-page-off";
+  var PAGED_CLS = "eb-paged";
+  var SINGLE_CLS = "eb-single";
+
+  function contentEl() { return $("#eb-content"); }
+
+  /* 是否处于"分页阅读"模式（默认分页，可在翻页条切换为滚动） */
+  function pageModePaged() {
+    var p = getPrefs() || {};
+    return p.pageMode !== "scroll";
+  }
+
+  /* 一页卡片可用高度：视口高度扣除吸顶阅读栏、翻页条、页脚等固定占位 */
+  function pageHeight() {
+    var bar = $(".eb-reader-bar");
+    var foot = $(".eb-reader-foot");
+    var pager = $("#eb-pager");
+    var barH = bar ? bar.getBoundingClientRect().height : 0;
+    var barMB = bar ? (parseFloat(getComputedStyle(bar).marginBottom) || 0) : 0;
+    var footH = foot ? foot.getBoundingClientRect().height : 0;
+    var pagerH = (pager && !pager.classList.contains("hidden")) ? pager.getBoundingClientRect().height : 0;
+    // 预留间距：卡片上沿留白 12 + 翻页条上边距 14 + 页脚上边距 16 + 余量
+    var h = window.innerHeight - barH - barMB - pagerH - footH - 52;
+    if (!isFinite(h) || h < 200) h = 200;
+    if (h > 2200) h = 2200;
+    return Math.round(h);
+  }
+
+  /* 清掉上一轮的分页标记，让所有元素参与排版测量 */
+  function clearPaging(content) {
+    var items = Array.prototype.slice.call(content.children);
+    items.forEach(function (el) {
+      el.classList.remove(HIDE_CLS);
+      if (el.dataset) delete el.dataset.ebPage;
+    });
+    return items;
+  }
+
+  /* 逐项测量"占位高度"：用相邻元素 top 差，可正确吸收段落外边距折叠 */
+  function measureFlow(items) {
+    var hs = [];
+    for (var i = 0; i < items.length; i++) {
+      var r = items[i].getBoundingClientRect();
+      if (i < items.length - 1) {
+        var r2 = items[i + 1].getBoundingClientRect();
+        hs.push(Math.max(0, r2.top - r.top));
+      } else {
+        var cs = getComputedStyle(items[i]);
+        hs.push(r.height + (parseFloat(cs.marginBottom) || 0));
+      }
+    }
+    return hs;
+  }
+
+  /* 贪心装箱：按顺序把元素装入不超出一页的页 */
+  function groupPages(items, hs, cap) {
+    var pages = [];
+    var cur = [];
+    var curH = 0;
+    for (var i = 0; i < items.length; i++) {
+      var h = hs[i];
+      if (cur.length && curH + h > cap + 0.5) {
+        pages.push(cur);
+        cur = [];
+        curH = 0;
+      }
+      cur.push(items[i]);
+      curH += h;
+    }
+    if (cur.length) pages.push(cur);
+    if (!pages.length) pages.push([]);
+    return pages;
+  }
+
+  /* 在目标位置附近寻找句读/空白处断句，避免把字词硬切断 */
+  function findBreakPoint(text, from, approx) {
+    var punct = "。！？；…）」”』）】.!?;)]}\"' ";
+    var forwardEnd = Math.min(text.length, approx + 60);
+    for (var i = Math.max(from + 1, approx); i < forwardEnd; i++) {
+      if (punct.indexOf(text.charAt(i)) >= 0) return i + 1;
+    }
+    var backStart = Math.max(from + 1, approx - 60);
+    for (var j = Math.min(text.length - 1, approx); j > backStart; j--) {
+      if (punct.indexOf(text.charAt(j)) >= 0) return j + 1;
+    }
+    return Math.min(text.length, Math.max(from + 1, approx));
+  }
+
+  /* 单个正文块比一页还高（长段/小屏）时，拆成若干片段继续参与分页 */
+  function splitBlockElement(el, chapter, cap) {
+    if (!el || !el.dataset || el.dataset.bidx == null) return false;
+    var bidx = parseInt(el.dataset.bidx, 10);
+    var textBlocks = (chapter.blocks || []).filter(function (b) {
+      return b.type === "para" || b.type === "note";
+    });
+    var block = textBlocks[bidx];
+    if (!block || !block.text) return false;
+    var full = block.text;
+    var start = parseInt(el.dataset.segStart || "0", 10) || 0;
+    var len = el.dataset.segLen != null ? parseInt(el.dataset.segLen, 10) : (full.length - start);
+    var segText = full.slice(start, start + len);
+    if (segText.length < 100) return false;
+    var h = el.getBoundingClientRect().height;
+    var k = Math.ceil(h / Math.max(120, cap * 0.92));
+    if (k < 2) k = 2;
+    if (k > 16) k = 16;
+    // 按字符数等比切分，断点尽量落在句读处
+    var cuts = [0];
+    var pos = 0;
+    for (var i = 1; i < k; i++) {
+      var remain = segText.length - pos;
+      if (remain <= 80) break;
+      var left = k - i + 1;
+      var target = pos + Math.max(60, Math.ceil(remain / left));
+      if (target >= segText.length - 40) break;
+      var cut = findBreakPoint(segText, pos, target);
+      if (cut <= pos) cut = target;
+      cuts.push(cut);
+      pos = cut;
+    }
+    cuts.push(segText.length);
+    var total = cuts.length - 1;
+    if (total < 2) return false;
+
+    var highlights = getHighlights().filter(function (h2) {
+      return h2.chapterId === chapter.id;
+    });
+    var bms = getBookmarks().filter(function (bm) {
+      return bm.chapterId === chapter.id && bm.bidx === bidx;
+    });
+    var bm = bms.length ? bms[0] : null;
+    var parent = el.parentNode;
+    if (!parent) return false;
+    for (var j = 0; j < total; j++) {
+      var s0 = start + cuts[j];
+      var s1 = start + cuts[j + 1];
+      var cls = "eb-split";
+      if (j === 0) cls += " eb-split-first";
+      if (j === total - 1) cls += " eb-split-last";
+      if (j > 0 && j < total - 1) cls += " eb-split-mid";
+      parent.insertBefore(makeTextEl(block, bidx, chapter, highlights, j === 0 ? bm : null, s0, s1 - s0, cls), el);
+    }
+    parent.removeChild(el);
+    return true;
+  }
+
+  /* 反复拆分超高块，直到没有单块超过一页容量 */
+  function resolveOversized(items, chapter, cap) {
+    for (var round = 0; round < 4; round++) {
+      var oversized = items.filter(function (el) {
+        if (!el.dataset || el.dataset.bidx == null) return false;
+        var r = el.getBoundingClientRect();
+        var mb = parseFloat(getComputedStyle(el).marginBottom) || 0;
+        return r.height + mb > cap;
+      });
+      if (!oversized.length) break;
+      var changed = false;
+      oversized.forEach(function (el) {
+        if (splitBlockElement(el, chapter, cap)) changed = true;
+      });
+      if (!changed) break;
+      items = clearPaging(contentEl());
+    }
+    return items;
+  }
+
+  /* 第 1 页是否溢出（垂直滚动条出现）——溢出即缩小容量重排 */
+  function pageOverflows(content, pages) {
+    if (!pages || !pages.length) return false;
+    var items = Array.prototype.slice.call(content.children);
+    items.forEach(function (el) {
+      var p = parseInt(el.dataset.ebPage || "1", 10);
+      el.classList.toggle(HIDE_CLS, p !== 1);
+    });
+    return content.scrollHeight - content.clientHeight > 2;
+  }
+
+  function pageFromRatio(ratio, total) {
+    if (!total || total <= 1) return 1;
+    if (!ratio || ratio <= 0) return 1;
+    if (ratio >= 1) return total;
+    return Math.max(1, Math.min(total, Math.floor(ratio * (total - 1)) + 1));
+  }
+
+  function applyPageVisibility() {
+    var content = contentEl();
+    if (!content) return;
+    var items = Array.prototype.slice.call(content.children);
+    var cur = state.page || 1;
+    items.forEach(function (el) {
+      var p = parseInt(el.dataset.ebPage || "1", 10);
+      el.classList.toggle(HIDE_CLS, p !== cur);
+    });
+  }
+
+  /* 翻页后把正文卡片顶部对齐到吸顶栏下方 */
+  function scrollCardTop() {
+    var content = contentEl();
+    if (!content) return;
+    var bar = $(".eb-reader-bar");
+    var barH = bar ? bar.getBoundingClientRect().height : 0;
+    var top = content.getBoundingClientRect().top + window.scrollY;
+    var target = Math.max(0, Math.round(top - barH - 12));
+    if (Math.abs(window.scrollY - target) > 6) window.scrollTo(0, target);
+  }
+
+  function applyRatioScroll(content, ratio) {
     if (ratio > 0) {
       requestAnimationFrame(function () {
-        var wrap = content;
-        var max = wrap.scrollHeight - window.innerHeight + 90;
+        var max = content.scrollHeight - window.innerHeight + 90;
         if (max > 0) window.scrollTo(0, Math.min(max, ratio * max));
       });
     } else {
       window.scrollTo(0, 0);
     }
+  }
+
+  /* 章节渲染完成后统一入口：分页模式切页，滚动模式还原阅读位置 */
+  function applyPagination(chapter, ratio) {
+    var content = contentEl();
+    if (!content) return;
+    var items = clearPaging(content);
+    if (!pageModePaged()) {
+      content.classList.remove(PAGED_CLS, SINGLE_CLS);
+      content.style.height = "";
+      content.style.removeProperty("--eb-page-h");
+      state.pageCount = 1;
+      state.page = 1;
+      updatePager();
+      applyRatioScroll(content, ratio);
+      return;
+    }
+    content.classList.add(PAGED_CLS);
+    // 翻页条先占位，pageHeight() 才能正确扣掉它的高度，避免单页高度超出视口
+    var pagerBox = $("#eb-pager");
+    if (pagerBox) pagerBox.classList.remove("hidden");
+    var h = pageHeight();
+    content.style.setProperty("--eb-page-h", h + "px");
+    content.style.height = h + "px";
+    var cs = getComputedStyle(content);
+    var padTop = parseFloat(cs.paddingTop) || 0;
+    var padBottom = parseFloat(cs.paddingBottom) || 0;
+    // 容量 = 卡片高度 - 上下内边距 - 边框 - 安全余量（避免最后一行被裁切）
+    var cap = h - padTop - padBottom - 2 - 16;
+    if (cap < 150) cap = 150;
+
+    items = resolveOversized(items, chapter, cap);
+
+    var pages = [];
+    for (var attempt = 0; attempt < 3; attempt++) {
+      clearPaging(content);
+      var hs = measureFlow(items);
+      pages = groupPages(items, hs, cap);
+      pages.forEach(function (pageItems, pi) {
+        pageItems.forEach(function (el) { el.dataset.ebPage = String(pi + 1); });
+      });
+      if (!pageOverflows(content, pages)) break;
+      cap -= 48;
+      if (cap < 150) cap = 150;
+    }
+
+    state.pageCount = pages.length || 1;
+    state.page = pageFromRatio(ratio, state.pageCount);
+    if (state.pageCount <= 1) {
+      content.classList.add(SINGLE_CLS);
+      content.style.height = "";
+    } else {
+      content.classList.remove(SINGLE_CLS);
+      content.style.height = h + "px";
+    }
+    applyPageVisibility();
+    updatePager();
+    scrollCardTop();
+    // 图片加载完成后高度会变化，需要重新分页
+    Array.prototype.forEach.call(content.querySelectorAll("img"), function (img) {
+      if (img.complete) return;
+      img.addEventListener("load", scheduleRelayout, { once: true });
+      img.addEventListener("error", scheduleRelayout, { once: true });
+    });
+  }
+
+  /* 延迟重排：图片加载 / 字体载入后重新分页，尽量保持当前页码 */
+  var relayoutTimer = null;
+  function scheduleRelayout() {
+    if (relayoutTimer) clearTimeout(relayoutTimer);
+    relayoutTimer = setTimeout(function () {
+      relayoutTimer = null;
+      if (!state.chapterId || !pageModePaged()) return;
+      if (!$("#eb-reader") || $("#eb-reader").classList.contains("hidden")) return;
+      var keep = state.page || 1;
+      renderChapter(findChapter(state.chapterId), getChapterRatio());
+      if ((state.pageCount || 1) > 1 && state.page !== keep) {
+        setPage(Math.min(keep, state.pageCount), { silent: true });
+        scrollCardTop();
+      }
+    }, 200);
+  }
+
+  /* 当前阅读位置换算为本章比例：分页模式用页码，滚动模式用滚动比例 */
+  function getChapterRatio() {
+    if (pageModePaged() && state.pageCount > 1) {
+      return Math.min(1, Math.max(0, (state.page - 1) / (state.pageCount - 1)));
+    }
+    return getScrollRatio();
+  }
+
+  /* 更新底部翻页条：页码、总页数、按钮文案与可用状态 */
+  function updatePager() {
+    var pager = $("#eb-pager");
+    if (!pager) return;
+    if (!state.chapterId) { pager.classList.add("hidden"); return; }
+    pager.classList.remove("hidden");
+    var paged = pageModePaged();
+    pager.classList.toggle("eb-pager-scroll", !paged);
+    var total = paged ? (state.pageCount || 1) : 1;
+    var page = paged ? (state.page || 1) : 1;
+    var input = $("#eb-pg-input");
+    if (input) {
+      input.value = String(page);
+      input.max = String(total);
+      input.disabled = !paged || total <= 1;
+    }
+    var totalEl = $("#eb-pg-total");
+    if (totalEl) totalEl.textContent = String(total);
+    var idx = chapterIndex(state.chapterId);
+    var hasPrevChapter = idx > 0;
+    var hasNextChapter = idx >= 0 && idx < ALL.length - 1;
+    var prev = $("#eb-pg-prev");
+    var next = $("#eb-pg-next");
+    if (prev) {
+      prev.textContent = (page <= 1 && hasPrevChapter) ? "‹ 上一章" : "‹ 上一页";
+      prev.title = (page <= 1 && hasPrevChapter) ? "跳到上一章" : "上一页（←）";
+      prev.disabled = !paged || (page <= 1 && !hasPrevChapter);
+    }
+    if (next) {
+      next.textContent = (page >= total && hasNextChapter) ? "下一章 ›" : "下一页 ›";
+      next.title = (page >= total && hasNextChapter) ? "跳到下一章" : "下一页（→）";
+      next.disabled = !paged || (page >= total && !hasNextChapter);
+    }
+    var chips = pager.querySelectorAll("[data-jump]");
+    Array.prototype.forEach.call(chips, function (chip) {
+      var j = chip.getAttribute("data-jump");
+      if (j === "mode") {
+        chip.textContent = paged ? "滚动阅读" : "分页阅读";
+        chip.disabled = false;
+        return;
+      }
+      chip.disabled = !paged;
+      if (j === "last") chip.disabled = !paged || page >= total;
+    });
+  }
+
+  /* 跳到指定页（页码越界自动收敛，页码范围 1..总页数） */
+  function setPage(n, opts) {
+    opts = opts || {};
+    if (!state.chapterId) return;
+    var total = state.pageCount || 1;
+    var target = Math.round(Number(n));
+    if (!isFinite(target)) target = 1;
+    target = Math.max(1, Math.min(total, target));
+    var changed = target !== state.page;
+    state.page = target;
+    applyPageVisibility();
+    var content = contentEl();
+    if (content && !opts.keepScroll) content.scrollTop = 0;
+    if (!opts.silent) {
+      scrollCardTop();
+      updatePager();
+      saveProgress();
+    } else {
+      updatePager();
+    }
+    if (changed && !opts.silent) {
+      try {
+        var sel = window.getSelection();
+        if (sel && sel.removeAllRanges) sel.removeAllRanges();
+      } catch (e) { /* 忽略选区清理失败 */ }
+      hideHlMenu();
+      hideNotePop();
+    }
+  }
+
+  function goPrevPage() {
+    if (!pageModePaged()) return;
+    if ((state.page || 1) > 1) { setPage(state.page - 1); return; }
+    var idx = chapterIndex(state.chapterId);
+    if (idx > 0) {
+      loadChapter(ALL[idx - 1].id, 1);
+      showFoot("已回到上一章最后一页");
+    } else {
+      showFoot("已经是全书第一页了");
+    }
+  }
+
+  function goNextPage() {
+    if (!pageModePaged()) return;
+    var total = state.pageCount || 1;
+    if ((state.page || 1) < total) { setPage(state.page + 1); return; }
+    var idx = chapterIndex(state.chapterId);
+    if (idx >= 0 && idx < ALL.length - 1) {
+      loadChapter(ALL[idx + 1].id, 0);
+      showFoot("已进入下一章第一页");
+    } else {
+      showFoot("已经是全书最后一页了");
+    }
+  }
+
+  /* 分页 / 滚动两种阅读模式互切，位置尽量保持 */
+  function togglePageMode() {
+    var ratio = getChapterRatio();
+    var p = getPrefs() || {};
+    p.pageMode = pageModePaged() ? "scroll" : "paged";
+    setPrefs(p);
+    if (state.chapterId) {
+      renderChapter(findChapter(state.chapterId), ratio);
+      updateProgressBar();
+    }
+    showFoot(p.pageMode === "scroll" ? "已切换为连续滚动阅读" : "已切换为分页阅读");
+  }
+
+  /* 元素所在页：用于书签 / 高亮 / 目录小节跳转时先切页 */
+  function pageOfEl(el) {
+    if (!el || !el.dataset) return 1;
+    var p = parseInt(el.dataset.ebPage || "1", 10);
+    return isFinite(p) && p > 0 ? p : 1;
+  }
+
+  function revealEl(el, block) {
+    if (!el) return;
+    if (pageModePaged() && (state.pageCount || 1) > 1) {
+      var p = pageOfEl(el);
+      if (p !== (state.page || 1)) setPage(p, { keepScroll: true });
+    }
+    setTimeout(function () {
+      var bar = $(".eb-reader-bar");
+      var barH = bar ? bar.getBoundingClientRect().height : 0;
+      var r = el.getBoundingClientRect();
+      var target = (block === "start")
+        ? window.scrollY + r.top - barH - 14
+        : window.scrollY + r.top - Math.max(0, (window.innerHeight - barH - r.height) / 2);
+      try {
+        window.scrollTo({ top: Math.max(0, Math.round(target)), behavior: "smooth" });
+      } catch (e) {
+        window.scrollTo(0, Math.max(0, Math.round(target)));
+      }
+    }, 40);
+  }
+
+  function bindPager() {
+    var pager = $("#eb-pager");
+    if (!pager) return;
+    var prev = $("#eb-pg-prev");
+    var next = $("#eb-pg-next");
+    if (prev) prev.addEventListener("click", goPrevPage);
+    if (next) next.addEventListener("click", goNextPage);
+    var input = $("#eb-pg-input");
+    if (input) {
+      var commit = function () {
+        var v = parseInt(input.value, 10);
+        if (!isFinite(v)) { updatePager(); return; }
+        setPage(v);
+        input.blur();
+      };
+      input.addEventListener("change", commit);
+      input.addEventListener("focus", function () { input.select(); });
+      input.addEventListener("keydown", function (e) {
+        if (e.key === "Enter") { e.preventDefault(); commit(); }
+        else if (e.key === "ArrowUp") { e.preventDefault(); setPage((state.page || 1) + 1); }
+        else if (e.key === "ArrowDown") { e.preventDefault(); setPage((state.page || 1) - 1); }
+        e.stopPropagation();
+      });
+    }
+    Array.prototype.forEach.call(pager.querySelectorAll("[data-jump]"), function (chip) {
+      chip.addEventListener("click", function () {
+        var j = chip.getAttribute("data-jump");
+        if (j === "mode") { togglePageMode(); return; }
+        if (j === "last") { setPage(state.pageCount || 1); return; }
+        if (j === "first") { setPage(1); return; }
+        var n = parseInt(String(j).replace("next", ""), 10);
+        if (isFinite(n)) setPage((state.page || 1) + n);
+      });
+    });
   }
 
   /* ---------- 目录 ---------- */
@@ -490,7 +990,7 @@
     var els = $$("#eb-content .eb-sub-title");
     for (var i = 0; i < els.length; i++) {
       if (els[i].textContent === text) {
-        els[i].scrollIntoView({ behavior: "smooth", block: "start" });
+        revealEl(els[i], "start");
         return;
       }
     }
@@ -608,15 +1108,17 @@
     var blockEl = el && el.closest ? el.closest("[data-bidx]") : null;
     if (!blockEl) return null;
     var bidx = parseInt(blockEl.dataset.bidx, 10);
+    // 分页拆分后的片段，其内部偏移要加上片段在原块中的起点
+    var segStart = parseInt(blockEl.dataset.segStart || "0", 10) || 0;
     // 计算 startContainer 在该块文本中的偏移
     var walker = document.createTreeWalker(blockEl, NodeFilter.SHOW_TEXT);
     var offset = 0;
     var n;
     while ((n = walker.nextNode())) {
-      if (n === node) return { bidx: bidx, offset: offset + range.startOffset };
+      if (n === node) return { bidx: bidx, offset: segStart + offset + range.startOffset };
       offset += (n.textContent || "").length;
     }
-    return { bidx: bidx, offset: offset };
+    return { bidx: bidx, offset: segStart + offset };
   }
 
   /* 依据选区文本 + 锚点偏移，在章节文本拼接中定位，返回跨块记录 */
@@ -693,21 +1195,31 @@
 
   function reRenderCurrent() {
     if (!state.chapterId) return;
-    var ratio = getScrollRatio();
+    var ratio = getChapterRatio();
+    var keepPage = state.page || 1;
     renderChapter(findChapter(state.chapterId), ratio);
+    // 分页模式下重渲染后尽量停在原页码，避免加书签/高亮后跳页
+    if (pageModePaged() && (state.pageCount || 1) > 1 && keepPage !== state.page) {
+      setPage(Math.min(keepPage, state.pageCount), { silent: true });
+    }
     renderHlList();
     updateProgressBar();
   }
 
   function jumpToHighlight(h) {
     loadChapter(h.chapterId, 0);
+    var seg = (h.segs && h.segs[0]) || null;
     setTimeout(function () {
       var els = $$("#eb-content [data-bidx]");
-      var blockEl = null;
+      var blockEl = null, fallbackEl = null;
       for (var i = 0; i < els.length; i++) {
-        if (parseInt(els[i].dataset.bidx, 10) === h.segs[0].bidx) { blockEl = els[i]; break; }
+        if (!seg || parseInt(els[i].dataset.bidx, 10) !== seg.bidx) continue;
+        if (!fallbackEl) fallbackEl = els[i];
+        var s0 = parseInt(els[i].dataset.segStart || "0", 10) || 0;
+        var s1 = els[i].dataset.segLen != null ? s0 + parseInt(els[i].dataset.segLen, 10) : Infinity;
+        if (seg.start >= s0 && seg.start < s1) { blockEl = els[i]; break; }
       }
-      if (blockEl) blockEl.scrollIntoView({ behavior: "smooth", block: "center" });
+      revealEl(blockEl || fallbackEl, "center");
     }, 60);
     closeDrawers();
   }
@@ -720,6 +1232,7 @@
     if (topBidx < 0) return;
     var blockEl = getBlockEl(topBidx);
     var blockText = blockEl ? (blockEl.dataset.text || "") : "";
+    var segStart = blockEl ? (parseInt(blockEl.dataset.segStart || "0", 10) || 0) : 0;
     var label = prompt("书签名称（可留空，默认使用章节标题）：", "");
     if (label === null) return; // 用户取消
     label = label.trim() || chapterTitle(chapter);
@@ -731,6 +1244,8 @@
       id: "bm" + Date.now() + Math.floor(Math.random() * 1e6),
       chapterId: state.chapterId,
       bidx: topBidx,
+      segStart: segStart,
+      page: state.page || 1,
       label: label,
       chapterTitle: chapterTitle(chapter),
       preview: blockText.slice(0, 40) + (blockText.length > 40 ? "…" : ""),
@@ -750,24 +1265,39 @@
   function jumpToBookmark(bm) {
     loadChapter(bm.chapterId, 0);
     setTimeout(function () {
-      var el = getBlockEl(bm.bidx);
-      if (el) el.scrollIntoView({ behavior: "smooth", block: "start" });
+      var els = $$("#eb-content [data-bidx]");
+      var el = null, fallbackEl = null;
+      for (var i = 0; i < els.length; i++) {
+        if (parseInt(els[i].dataset.bidx, 10) !== bm.bidx) continue;
+        if (!fallbackEl) fallbackEl = els[i];
+        if ((parseInt(els[i].dataset.segStart || "0", 10) || 0) === (bm.segStart || 0)) { el = els[i]; break; }
+      }
+      revealEl(el || fallbackEl, "start");
     }, 60);
     closeDrawers();
   }
   function getBlockEl(bidx) {
     var els = $$("#eb-content [data-bidx]");
+    var first = null;
     for (var i = 0; i < els.length; i++) {
-      if (parseInt(els[i].dataset.bidx, 10) === bidx) return els[i];
+      if (parseInt(els[i].dataset.bidx, 10) !== bidx) continue;
+      if (!first) first = els[i];
+      // 分页模式下同块可能有多个片段，优先取当前页可见的一个
+      if (!els[i].classList.contains(HIDE_CLS)) return els[i];
     }
-    return null;
+    return first;
   }
+  /* 当前阅读视口顶部所在块：跳过隐藏页元素与已滚出顶部的元素 */
   function getTopBidx() {
     var els = $$("#eb-content [data-bidx]");
+    var bar = $(".eb-reader-bar");
+    var boundary = (bar ? bar.getBoundingClientRect().bottom : 0) + 10;
     var best = -1, bestTop = 1e9;
     for (var i = 0; i < els.length; i++) {
+      if (els[i].classList.contains(HIDE_CLS)) continue;
       var r = els[i].getBoundingClientRect();
-      if (r.top > 80 && r.top < bestTop) { bestTop = r.top; best = parseInt(els[i].dataset.bidx, 10); }
+      if (r.bottom < boundary) continue;
+      if (r.top < bestTop) { bestTop = r.top; best = parseInt(els[i].dataset.bidx, 10); }
     }
     return best >= 0 ? best : 0;
   }
@@ -780,8 +1310,12 @@
   }
   function saveProgress() {
     if (!state.chapterId) return;
-    var ratio = getScrollRatio();
+    var ratio = getChapterRatio();
     var prog = { chapterId: state.chapterId, ratio: ratio };
+    if (pageModePaged() && (state.pageCount || 1) > 1) {
+      prog.page = state.page;
+      prog.pageCount = state.pageCount;
+    }
     setProgress(prog);
     state.scrollRatio = ratio;
     updateProgressBar();
@@ -799,7 +1333,11 @@
     }
     $("#eb-progress").textContent = pct + "%";
     var idx2 = chapterIndex(state.chapterId);
-    $("#eb-foot-info").textContent = "第 " + (idx2 + 1) + " / " + ALL.length + " 节 · 全书 " + pct + "% · 划选文字添加高亮";
+    var pageInfo = (pageModePaged() && (state.pageCount || 1) > 1)
+      ? "第 " + (state.page || 1) + " / " + state.pageCount + " 页 · "
+      : "";
+    $("#eb-foot-info").textContent = "第 " + (idx2 + 1) + " / " + ALL.length + " 节 · " + pageInfo +
+      "全书 " + pct + "% · 划选文字添加高亮";
   }
 
   /* ---------- 字号 / 主题 ---------- */
@@ -817,6 +1355,8 @@
     p.fontSize = state.fontSize;
     setPrefs(p);
     applyPrefs();
+    // 字号变化会改变分页结果，重新排版以保持当前阅读位置
+    if (state.chapterId && $("#eb-content")) reRenderCurrent();
     showFoot("正文字号：" + state.fontSize + "px");
   }
   function cycleTheme() {
@@ -1027,11 +1567,12 @@
       hideHlMenu();
     }, true);
 
-    // 滚动：保存进度 + 目录高亮
+    // 滚动：保存进度 + 目录高亮（分页模式下进度按页码记录，忽略滚动）
     var scrollTimer = null;
     window.addEventListener("scroll", function () {
       if (!document.body.classList.contains("ebook-active")) return;
       if ($("#eb-reader").classList.contains("hidden")) return;
+      if (pageModePaged() && (state.pageCount || 1) > 1) return;
       if (scrollTimer) return;
       scrollTimer = setTimeout(function () {
         scrollTimer = null;
@@ -1041,18 +1582,54 @@
       }, 400);
     }, { passive: true });
 
+    // 窗口尺寸/旋转变化后重新计算分页，保持当前页码
+    var resizeTimer = null;
+    window.addEventListener("resize", function () {
+      if (!document.body.classList.contains("ebook-active")) return;
+      if ($("#eb-reader").classList.contains("hidden")) return;
+      if (!state.chapterId) return;
+      if (resizeTimer) clearTimeout(resizeTimer);
+      resizeTimer = setTimeout(function () {
+        resizeTimer = null;
+        var keep = state.page || 1;
+        var ratio = getChapterRatio();
+        renderChapter(findChapter(state.chapterId), ratio);
+        if (pageModePaged() && (state.pageCount || 1) > 1 && keep !== state.page) {
+          setPage(Math.min(keep, state.pageCount), { silent: true });
+          scrollCardTop();
+        }
+      }, 220);
+    });
+
+    // 翻页条：上一页 / 下一页 / 页码输入 / 快捷跳转
+    bindPager();
+
     // 离开页面保存进度
     window.addEventListener("beforeunload", function () {
       saveProgress();
     });
 
-    // 快捷键：Esc 关闭浮层
+    // 快捷键：Esc 关闭浮层；分页模式 ← → / PageUp PageDown 翻页
     document.addEventListener("keydown", function (e) {
       if (e.key === "Escape") {
         hideHlMenu();
         hideNotePop();
         if (state.tocOpen) closeToc();
         if (state.drawerOpen) closeDrawers();
+        return;
+      }
+      var tag = (e.target && e.target.tagName) ? e.target.tagName.toLowerCase() : "";
+      if (tag === "input" || tag === "textarea" || (e.target && e.target.isContentEditable)) return;
+      if (!document.body.classList.contains("ebook-active")) return;
+      if ($("#eb-reader").classList.contains("hidden")) return;
+      if (!pageModePaged() || (state.pageCount || 1) <= 1) return;
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      if (e.key === "ArrowRight" || e.key === "PageDown") {
+        e.preventDefault();
+        goNextPage();
+      } else if (e.key === "ArrowLeft" || e.key === "PageUp") {
+        e.preventDefault();
+        goPrevPage();
       }
     });
   }
@@ -1075,6 +1652,7 @@
     bindEvents();
     renderShelf();
     renderToc();
+    updatePager();
   }
 
   init();

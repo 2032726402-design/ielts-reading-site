@@ -124,8 +124,28 @@
         <ul class="eb-drawer-list" id="eb-bm-list"></ul>
       </div>
 
-      <!-- 正文 -->
-      <article class="eb-content" id="eb-content"></article>
+      <!-- 正文 + 底部翻页条（同一列，翻页条与正文同宽） -->
+      <div class="eb-reader-main">
+        <article class="eb-content" id="eb-content"></article>
+
+        <!-- 分页导航：上一页 / 页码跳转 / 快捷翻页 / 下一页 -->
+        <nav class="eb-pager hidden" id="eb-pager" aria-label="分页导航">
+          <button class="eb-btn eb-pg-btn" id="eb-pg-prev" type="button" title="上一页（←）">‹ 上一页</button>
+          <span class="eb-pg-mid">
+            <input class="eb-pg-input" id="eb-pg-input" type="number" min="1" max="1" step="1" value="1" inputmode="numeric" aria-label="页码" title="输入页码后回车跳转">
+            <span class="eb-pg-sep">/</span>
+            <span class="eb-pg-total" id="eb-pg-total">1</span>
+          </span>
+          <span class="eb-pg-chips">
+            <button class="eb-pg-chip" type="button" data-jump="next3" title="向后跳 3 页">+3 页</button>
+            <button class="eb-pg-chip" type="button" data-jump="next5" title="向后跳 5 页">+5 页</button>
+            <button class="eb-pg-chip" type="button" data-jump="next10" title="向后跳 10 页">+10 页</button>
+            <button class="eb-pg-chip" type="button" data-jump="last" title="跳到本章最后一页">末页</button>
+            <button class="eb-pg-chip" type="button" data-jump="mode" title="切换分页 / 滚动阅读">滚动阅读</button>
+          </span>
+          <button class="eb-btn eb-pg-btn" id="eb-pg-next" type="button" title="下一页（→）">下一页 ›</button>
+        </nav>
+      </div>
 
       <!-- 选中文字后的高亮操作菜单 -->
       <div class="eb-hl-menu hidden" id="eb-hl-menu"></div>

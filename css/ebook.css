@@ -293,3 +293,67 @@ body.eb-theme-dark .eb-hl-pink{background:#5c2a3a;color:#f8bbd0}
   .eb-note-pop{max-width:92vw}
   .eb-note-pop-body{font-size:13px;max-height:40vh}
 }
+
+/* ==================== 分页阅读：翻页条 / 分页正文 ==================== */
+.eb-pager{
+  display:flex;align-items:center;justify-content:center;gap:8px;flex-wrap:wrap;
+  margin-top:14px;padding:8px 10px;
+  background:var(--card);border:1px solid var(--line);border-radius:10px;
+  box-shadow:var(--shadow);
+}
+.eb-pager.hidden{display:none}
+.eb-pg-btn{min-width:86px;justify-content:center;text-align:center}
+.eb-pg-btn:disabled{opacity:.45;cursor:default}
+.eb-pg-mid{display:inline-flex;align-items:center;gap:4px;font-size:12.5px;color:var(--muted)}
+.eb-pg-input{
+  width:52px;padding:4px 6px;text-align:center;
+  font:inherit;font-size:12.5px;color:var(--ink);
+  background:#faf9f5;border:1px solid var(--line);border-radius:6px;
+  -moz-appearance:textfield;
+}
+.eb-pg-input::-webkit-outer-spin-button,
+.eb-pg-input::-webkit-inner-spin-button{-webkit-appearance:none;margin:0}
+.eb-pg-input:focus{outline:none;border-color:var(--accent);background:#fff}
+.eb-pg-input:disabled{opacity:.6}
+.eb-pg-total{min-width:1.6em;text-align:left}
+.eb-pg-chips{display:inline-flex;align-items:center;gap:4px;flex-wrap:wrap}
+.eb-pg-chip{
+  font-size:12px;line-height:1.2;padding:4px 8px;border-radius:6px;cursor:pointer;
+  color:var(--muted);background:transparent;border:1px dashed var(--line);
+  transition:.15s;white-space:nowrap;
+}
+.eb-pg-chip:hover{color:var(--accent);border-color:var(--accent);background:var(--accent-soft)}
+.eb-pg-chip:disabled{opacity:.4;cursor:default;background:transparent;border-color:var(--line);color:var(--muted)}
+
+/* 分页正文：锁定单页高度，超出一页的内容由 .eb-page-off 隐藏 */
+.eb-content.eb-paged{
+  height:var(--eb-page-h, auto);
+  overflow:hidden;
+  box-sizing:border-box;
+}
+/* 全章只有一页时恢复自然高度，避免多余空白 */
+.eb-content.eb-paged.eb-single{height:auto;overflow:visible}
+.eb-page-off{display:none !important}
+/* 超长段落被拆分后，续接片段不再首行缩进 */
+.eb-content .eb-para.eb-split.eb-split-mid,
+.eb-content .eb-para.eb-split:not(.eb-split-first){text-indent:0}
+.eb-content .eb-para.eb-split-first{text-indent:2em}
+@media (max-width:760px){
+  .eb-pager{gap:6px;padding:7px 8px}
+  .eb-pg-btn{min-width:74px;font-size:12px;padding:5px 8px}
+  .eb-pg-chips{gap:3px}
+  .eb-pg-chip{font-size:11.5px;padding:3px 6px}
+  .eb-content{padding:26px 20px 40px}
+}
+@media (max-width:480px){
+  .eb-pg-chip[data-jump="next10"]{display:none}
+}
+body.eb-theme-dark .eb-pager{background:#232323;border-color:#333}
+body.eb-theme-dark .eb-pg-input{background:#2a2a2a;border-color:#444;color:#e6e6e6}
+body.eb-theme-dark .eb-pg-input:focus{background:#303030;border-color:var(--accent)}
+body.eb-theme-sepia .eb-pager{background:#f7efe0;border-color:#e2d4b4}
+body.eb-theme-sepia .eb-pg-input{background:#fdf7ea;border-color:#e2d4b4;color:#5b4636}
+
+/* 正文列：正文卡片 + 底部翻页条，二者同宽同列 */
+.eb-reader-main{flex:1;min-width:0;display:flex;flex-direction:column}
+.eb-reader-main .eb-content{flex:0 0 auto;width:100%}
