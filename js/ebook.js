@@ -18,8 +18,8 @@
   var ALL = [];
   var IMG_BASE = "data/ebook/images/";
   var LS_PREFIX = "eb_";
-  /* 单页内容容量倍率：一页容纳约 7 屏内容（按段落边界分页会留白，实际约 5-7 屏），页内可上下滚动 */
-  var PAGE_MULT = 7;
+  /* 单页内容容量倍率：一页容纳约 8 屏内容（按段落边界分页会留白，实际约 5.5-7 屏），页内可上下滚动 */
+  var PAGE_MULT = 8;
 
   /* 切换当前阅读的书：正文序列、图片基路径、本地存储前缀都随之切换 */
   function setActiveBook(book) {
@@ -524,6 +524,44 @@
     return pages;
   }
 
+  /* 末页均衡：末页过短（尤其空白页）时，与前一页按高度重新均分，避免出现几行的"半页"和空页 */
+  function balanceTailPages(pages, items, hs, cap) {
+    if (!pages || pages.length < 2) return pages;
+    var hMap = {};
+    for (var i = 0; i < items.length; i++) hMap[items[i].dataset.ebUid || (items[i].dataset.ebUid = "u" + i)] = hs[i];
+    var hOf = function (el) { return hMap[el.dataset.ebUid] || 0; };
+    var sumOf = function (arr) {
+      var t = 0;
+      for (var k = 0; k < arr.length; k++) t += hOf(arr[k]);
+      return t;
+    };
+    var last = pages[pages.length - 1];
+    var hLast = sumOf(last);
+    if (hLast >= cap * 0.45) return pages;
+    var prev = pages[pages.length - 2];
+    var merged = prev.concat(last);
+    var half = (sumOf(prev) + hLast) / 2;
+    var a = [];
+    var b = [];
+    var acc = 0;
+    for (var j = 0; j < merged.length; j++) {
+      if (!b.length && (acc < half || !a.length)) {
+        a.push(merged[j]);
+        acc += hOf(merged[j]);
+      } else {
+        b.push(merged[j]);
+      }
+    }
+    if (!b.length) {
+      // 两页内容合起来不足一页，直接合并成一页，消除空尾页
+      pages.splice(pages.length - 2, 2, a);
+    } else {
+      pages[pages.length - 2] = a;
+      pages[pages.length - 1] = b;
+    }
+    return pages;
+  }
+
   /* 在目标位置附近寻找句读/空白处断句，避免把字词硬切断 */
   function findBreakPoint(text, from, approx) {
     var punct = "。！？；…）」”』）】.!?;)]}\"' ";
@@ -702,17 +740,18 @@
     var cs = getComputedStyle(content);
     var padTop = parseFloat(cs.paddingTop) || 0;
     var padBottom = parseFloat(cs.paddingBottom) || 0;
-    // 一屏容量 = 卡片高度 - 上下内边距 - 边框 - 安全余量
-    var viewCap = h - padTop - padBottom - 2 - 16;
+    // 一屏文本容量 = 卡片高度 - 上下内边距 - 边框（正文实际可视高度）
+    var viewCap = h - padTop - padBottom - 2;
     if (viewCap < 150) viewCap = 150;
-    // 单页容量放大 PAGE_MULT 倍：一页承载约 6 屏正文，页内可上下滚动阅读
-    var cap = viewCap * PAGE_MULT;
+    // 单页容量放大 PAGE_MULT 倍：一页承载多屏正文，页内可上下滚动阅读
+    var cap = viewCap * PAGE_MULT - 12;
 
     items = resolveOversized(items, chapter, cap);
 
     // 页内内容允许超出卡片高度（靠页内滚动阅读），因此不再做"溢出即收缩容量"的重排
     var hs = measureFlow(items);
     var pages = groupPages(items, hs, cap);
+    pages = balanceTailPages(pages, items, hs, cap);
     pages.forEach(function (pageItems, pi) {
       pageItems.forEach(function (el) { el.dataset.ebPage = String(pi + 1); });
     });
