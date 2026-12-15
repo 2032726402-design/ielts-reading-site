@@ -302,6 +302,9 @@ body.eb-theme-dark .eb-hl-pink{background:#5c2a3a;color:#f8bbd0}
   box-shadow:var(--shadow);
 }
 .eb-pager.hidden{display:none}
+/* 滚动阅读模式：只保留「分页阅读」切换与章节导航，隐藏页码与快捷跳页 */
+.eb-pager.eb-pager-scroll .eb-pg-mid,
+.eb-pager.eb-pager-scroll .eb-pg-chips [data-jump]:not([data-jump="mode"]){display:none}
 .eb-pg-btn{min-width:86px;justify-content:center;text-align:center}
 .eb-pg-btn:disabled{opacity:.45;cursor:default}
 .eb-pg-mid{display:inline-flex;align-items:center;gap:4px;font-size:12.5px;color:var(--muted)}

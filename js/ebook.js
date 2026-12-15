@@ -772,14 +772,26 @@
     var prev = $("#eb-pg-prev");
     var next = $("#eb-pg-next");
     if (prev) {
-      prev.textContent = (page <= 1 && hasPrevChapter) ? "‹ 上一章" : "‹ 上一页";
-      prev.title = (page <= 1 && hasPrevChapter) ? "跳到上一章" : "上一页（←）";
-      prev.disabled = !paged || (page <= 1 && !hasPrevChapter);
+      if (!paged) {
+        prev.textContent = "‹ 上一章";
+        prev.title = "跳到上一章";
+        prev.disabled = !hasPrevChapter;
+      } else {
+        prev.textContent = (page <= 1 && hasPrevChapter) ? "‹ 上一章" : "‹ 上一页";
+        prev.title = (page <= 1 && hasPrevChapter) ? "跳到上一章" : "上一页（←）";
+        prev.disabled = page <= 1 && !hasPrevChapter;
+      }
     }
     if (next) {
-      next.textContent = (page >= total && hasNextChapter) ? "下一章 ›" : "下一页 ›";
-      next.title = (page >= total && hasNextChapter) ? "跳到下一章" : "下一页（→）";
-      next.disabled = !paged || (page >= total && !hasNextChapter);
+      if (!paged) {
+        next.textContent = "下一章 ›";
+        next.title = "跳到下一章";
+        next.disabled = !hasNextChapter;
+      } else {
+        next.textContent = (page >= total && hasNextChapter) ? "下一章 ›" : "下一页 ›";
+        next.title = (page >= total && hasNextChapter) ? "跳到下一章" : "下一页（→）";
+        next.disabled = page >= total && !hasNextChapter;
+      }
     }
     var chips = pager.querySelectorAll("[data-jump]");
     Array.prototype.forEach.call(chips, function (chip) {
@@ -825,27 +837,47 @@
   }
 
   function goPrevPage() {
-    if (!pageModePaged()) return;
-    if ((state.page || 1) > 1) { setPage(state.page - 1); return; }
     var idx = chapterIndex(state.chapterId);
+    if (pageModePaged()) {
+      if ((state.page || 1) > 1) { setPage(state.page - 1); return; }
+      if (idx > 0) {
+        loadChapter(ALL[idx - 1].id, 1);
+        showFoot("已回到上一章最后一页");
+      } else {
+        showFoot("已经是全书第一页了");
+      }
+      return;
+    }
+    /* 滚动模式：翻页按钮退化为章节导航 */
     if (idx > 0) {
-      loadChapter(ALL[idx - 1].id, 1);
-      showFoot("已回到上一章最后一页");
+      loadChapter(ALL[idx - 1].id, 0);
+      scrollCardTop();
+      showFoot("已进入上一章");
     } else {
-      showFoot("已经是全书第一页了");
+      showFoot("已经是全书第一章了");
     }
   }
 
   function goNextPage() {
-    if (!pageModePaged()) return;
-    var total = state.pageCount || 1;
-    if ((state.page || 1) < total) { setPage(state.page + 1); return; }
     var idx = chapterIndex(state.chapterId);
+    if (pageModePaged()) {
+      var total = state.pageCount || 1;
+      if ((state.page || 1) < total) { setPage(state.page + 1); return; }
+      if (idx >= 0 && idx < ALL.length - 1) {
+        loadChapter(ALL[idx + 1].id, 0);
+        showFoot("已进入下一章第一页");
+      } else {
+        showFoot("已经是全书最后一页了");
+      }
+      return;
+    }
+    /* 滚动模式：翻页按钮退化为章节导航 */
     if (idx >= 0 && idx < ALL.length - 1) {
       loadChapter(ALL[idx + 1].id, 0);
-      showFoot("已进入下一章第一页");
+      scrollCardTop();
+      showFoot("已进入下一章");
     } else {
-      showFoot("已经是全书最后一页了");
+      showFoot("已经是全书最后一章了");
     }
   }
 
