@@ -482,6 +482,7 @@
       el.classList.remove(HIDE_CLS);
       if (el.dataset) delete el.dataset.ebPage;
     });
+    state.pageEls = null;   // 分页标记已清空，索引失效
     return items;
   }
 
@@ -634,8 +635,19 @@
   function applyPageVisibility() {
     var content = contentEl();
     if (!content) return;
-    var items = Array.prototype.slice.call(content.children);
     var cur = state.page || 1;
+    // 已建立页->元素索引时只切换新旧两页，避免每次翻页全量遍历（长章节翻页更快）
+    var map = state.pageEls;
+    if (map) {
+      for (var k in map) {
+        if (!Object.prototype.hasOwnProperty.call(map, k)) continue;
+        var list = map[k];
+        var hide = Number(k) !== cur;
+        for (var i = 0; i < list.length; i++) list[i].classList.toggle(HIDE_CLS, hide);
+      }
+      return;
+    }
+    var items = Array.prototype.slice.call(content.children);
     items.forEach(function (el) {
       var p = parseInt(el.dataset.ebPage || "1", 10);
       el.classList.toggle(HIDE_CLS, p !== cur);
@@ -713,6 +725,14 @@
 
     state.pageCount = pages.length || 1;
     state.page = pageFromRatio(ratio, state.pageCount);
+    // 建立页 -> 元素索引，翻页时只切换必要元素
+    state.pageEls = null;
+    Array.prototype.forEach.call(content.children, function (el) {
+      var p = parseInt(el.dataset.ebPage || "1", 10);
+      if (!(p > 0)) p = 1;
+      (state.pageEls || (state.pageEls = {}))[p] = (state.pageEls && state.pageEls[p]) || [];
+      state.pageEls[p].push(el);
+    });
     if (state.pageCount <= 1) {
       content.classList.add(SINGLE_CLS);
       content.style.height = "";
