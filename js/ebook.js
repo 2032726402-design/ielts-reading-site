@@ -18,8 +18,8 @@
   var ALL = [];
   var IMG_BASE = "data/ebook/images/";
   var LS_PREFIX = "eb_";
-  /* 单页内容容量倍率：一页容纳约 6 屏内容，页内可上下滚动 */
-  var PAGE_MULT = 6;
+  /* 单页内容容量倍率：一页容纳约 7 屏内容（按段落边界分页会留白，实际约 5-7 屏），页内可上下滚动 */
+  var PAGE_MULT = 7;
 
   /* 切换当前阅读的书：正文序列、图片基路径、本地存储前缀都随之切换 */
   function setActiveBook(book) {
