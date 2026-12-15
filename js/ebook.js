@@ -18,6 +18,8 @@
   var ALL = [];
   var IMG_BASE = "data/ebook/images/";
   var LS_PREFIX = "eb_";
+  /* 单页内容容量倍率：一页容纳约 6 屏内容，页内可上下滚动 */
+  var PAGE_MULT = 6;
 
   /* 切换当前阅读的书：正文序列、图片基路径、本地存储前缀都随之切换 */
   function setActiveBook(book) {
@@ -614,22 +616,21 @@
     return items;
   }
 
-  /* 第 1 页是否溢出（垂直滚动条出现）——溢出即缩小容量重排 */
-  function pageOverflows(content, pages) {
-    if (!pages || !pages.length) return false;
-    var items = Array.prototype.slice.call(content.children);
-    items.forEach(function (el) {
-      var p = parseInt(el.dataset.ebPage || "1", 10);
-      el.classList.toggle(HIDE_CLS, p !== 1);
-    });
-    return content.scrollHeight - content.clientHeight > 2;
-  }
-
   function pageFromRatio(ratio, total) {
     if (!total || total <= 1) return 1;
     if (!ratio || ratio <= 0) return 1;
     if (ratio >= 1) return total;
-    return Math.max(1, Math.min(total, Math.floor(ratio * (total - 1)) + 1));
+    // 比例口径为 (页码-1 + 页内滚动比例) / 总页数
+    return Math.max(1, Math.min(total, Math.floor(ratio * total) + 1));
+  }
+
+  /* 当前页内的滚动完成度 0..1（页内可上下滚动阅读） */
+  function pageFraction() {
+    var content = contentEl();
+    if (!content) return 0;
+    var span = content.scrollHeight - content.clientHeight;
+    if (span <= 0) return 0;
+    return Math.min(1, Math.max(0, content.scrollTop / span));
   }
 
   function applyPageVisibility() {
@@ -701,27 +702,20 @@
     var cs = getComputedStyle(content);
     var padTop = parseFloat(cs.paddingTop) || 0;
     var padBottom = parseFloat(cs.paddingBottom) || 0;
-    // 容量 = 卡片高度 - 上下内边距 - 边框 - 安全余量（避免最后一行被裁切）
-    var cap = h - padTop - padBottom - 2 - 16;
-    if (cap < 150) cap = 150;
+    // 一屏容量 = 卡片高度 - 上下内边距 - 边框 - 安全余量
+    var viewCap = h - padTop - padBottom - 2 - 16;
+    if (viewCap < 150) viewCap = 150;
+    // 单页容量放大 PAGE_MULT 倍：一页承载约 6 屏正文，页内可上下滚动阅读
+    var cap = viewCap * PAGE_MULT;
 
     items = resolveOversized(items, chapter, cap);
 
-    var pages = [];
-    var startedAt = Date.now();
-    for (var attempt = 0; attempt < 3; attempt++) {
-      clearPaging(content);
-      var hs = measureFlow(items);
-      pages = groupPages(items, hs, cap);
-      pages.forEach(function (pageItems, pi) {
-        pageItems.forEach(function (el) { el.dataset.ebPage = String(pi + 1); });
-      });
-      if (!pageOverflows(content, pages)) break;
-      // 重排过久（超长章节 / 极端视口）时止损，避免主线程长时间占用
-      if (Date.now() - startedAt > 1200) break;
-      cap -= 48;
-      if (cap < 150) cap = 150;
-    }
+    // 页内内容允许超出卡片高度（靠页内滚动阅读），因此不再做"溢出即收缩容量"的重排
+    var hs = measureFlow(items);
+    var pages = groupPages(items, hs, cap);
+    pages.forEach(function (pageItems, pi) {
+      pageItems.forEach(function (el) { el.dataset.ebPage = String(pi + 1); });
+    });
 
     state.pageCount = pages.length || 1;
     state.page = pageFromRatio(ratio, state.pageCount);
@@ -773,7 +767,8 @@
   /* 当前阅读位置换算为本章比例：分页模式用页码，滚动模式用滚动比例 */
   function getChapterRatio() {
     if (pageModePaged() && state.pageCount > 1) {
-      return Math.min(1, Math.max(0, (state.page - 1) / (state.pageCount - 1)));
+      var p = (state.page || 1) - 1;
+      return Math.min(1, Math.max(0, (p + pageFraction()) / state.pageCount));
     }
     return getScrollRatio();
   }
@@ -949,6 +944,22 @@
       if (p !== (state.page || 1)) setPage(p, { keepScroll: true });
     }
     setTimeout(function () {
+      var content = contentEl();
+      // 分页模式下页内可滚动：定位目标在页面卡片内部滚动，窗口保持不动
+      if (pageModePaged() && content && (state.pageCount || 1) > 1) {
+        var cr = content.getBoundingClientRect();
+        var er = el.getBoundingClientRect();
+        var delta = (block === "start")
+          ? er.top - cr.top - 12
+          : er.top - cr.top - Math.max(0, (content.clientHeight - er.height) / 2);
+        var top = Math.max(0, Math.round(content.scrollTop + delta));
+        try {
+          content.scrollTo({ top: top, behavior: "smooth" });
+        } catch (e) {
+          content.scrollTop = top;
+        }
+        return;
+      }
       var bar = $(".eb-reader-bar");
       var barH = bar ? bar.getBoundingClientRect().height : 0;
       var r = el.getBoundingClientRect();
@@ -1654,6 +1665,21 @@
         if (state.tocOpen) renderTocActive(state.chapterId);
       }, 400);
     }, { passive: true });
+
+    // 页内滚动：分页模式下一页含多屏内容，滚动时同步阅读进度
+    var pageScrollTimer = null;
+    var contentForScroll = contentEl();
+    if (contentForScroll) {
+      contentForScroll.addEventListener("scroll", function () {
+        if (!pageModePaged() || (state.pageCount || 1) <= 1) return;
+        if (pageScrollTimer) return;
+        pageScrollTimer = setTimeout(function () {
+          pageScrollTimer = null;
+          if (!state.chapterId) return;
+          saveProgress();
+        }, 400);
+      }, { passive: true });
+    }
 
     // 窗口尺寸/旋转变化后重新计算分页，保持当前页码
     var resizeTimer = null;

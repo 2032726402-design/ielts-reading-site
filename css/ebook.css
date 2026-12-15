@@ -333,11 +333,15 @@ body.eb-theme-dark .eb-hl-pink{background:#5c2a3a;color:#f8bbd0}
 /* 分页正文：锁定单页高度，超出一页的内容由 .eb-page-off 隐藏 */
 .eb-content.eb-paged{
   height:var(--eb-page-h, auto);
-  overflow:hidden;
+  /* 一页承载多屏正文，超出部分在卡片内纵向滚动 */
+  overflow-y:auto;
+  overflow-x:hidden;
+  overscroll-behavior:contain;
+  scrollbar-width:thin;
   box-sizing:border-box;
 }
 /* 全章只有一页时恢复自然高度，避免多余空白 */
-.eb-content.eb-paged.eb-single{height:auto;overflow:visible}
+.eb-content.eb-paged.eb-single{height:auto;overflow:visible;padding-bottom:96px}
 .eb-page-off{display:none !important}
 /* 超长段落被拆分后，续接片段不再首行缩进 */
 .eb-content .eb-para.eb-split.eb-split-mid,
@@ -362,3 +366,5 @@ body.eb-theme-sepia .eb-pg-input{background:#fdf7ea;border-color:#e2d4b4;color:#
 /* 正文列：正文卡片 + 底部翻页条，二者同宽同列 */
 .eb-reader-main{flex:1;min-width:0;display:flex;flex-direction:column}
 .eb-reader-main .eb-content{flex:0 0 auto;width:100%}
+/* 翻页条吸底常驻：页内滚动阅读时依然可翻页 / 跳页 */
+.eb-reader-main .eb-pager{position:sticky;bottom:0;z-index:6}
