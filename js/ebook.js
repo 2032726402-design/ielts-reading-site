@@ -714,6 +714,8 @@
     }
     applyPageVisibility();
     updatePager();
+    /* 重排后页码/总页数可能已变化，同步刷新底部状态栏避免与翻页条不一致 */
+    if (state.chapterId) updateProgressBar();
     scrollCardTop();
     // 图片加载完成后高度会变化，需要重新分页
     Array.prototype.forEach.call(content.querySelectorAll("img"), function (img) {
@@ -890,6 +892,8 @@
     if (state.chapterId) {
       renderChapter(findChapter(state.chapterId), ratio);
       updateProgressBar();
+      /* 翻页条显隐会改变可用高度，等布局稳定后再校准一次分页 */
+      scheduleRelayout();
     }
     showFoot(p.pageMode === "scroll" ? "已切换为连续滚动阅读" : "已切换为分页阅读");
   }
